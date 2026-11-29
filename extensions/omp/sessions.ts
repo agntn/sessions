@@ -42,6 +42,7 @@ interface PlaceholderReadParams extends PlaceholderSourceParams {
   readonly source: string;
   readonly offset?: number;
   readonly position?: Readonly<{ message: number; block: number; character: number }>;
+  readonly fromEnd?: boolean;
 }
 
 /**
@@ -102,26 +103,50 @@ function listParams<T extends Readonly<PlaceholderListParams>>(params: T): T {
 }
 
 /**
- * A zero `offset` or `position` beside the other one is only OMP's default, so it goes.
+ * Whether `position` is OMP's zero default.
+ *
+ * @param position - Position as OMP passed it on.
+ * @returns {boolean} True for the zero position.
+ */
+function isOrigin(position: PlaceholderReadParams["position"]): boolean {
+  return position?.message === 0 && position.block === 0 && position.character === 0;
+}
+
+/**
+ * A zero `offset` or `position` beside the other one or `fromEnd` is OMP's filler.
+ *
+ * @param params - Parameters as OMP passed them on.
+ * @returns {Partial<PlaceholderReadParams>} Each placeholder set to undefined.
+ */
+function pagingPlaceholders(
+  params: Readonly<PlaceholderReadParams>,
+): Partial<PlaceholderReadParams> {
+  const { offset, position, fromEnd } = params;
+  const origin = isOrigin(position);
+  if (fromEnd === true) {
+    return {
+      ...(offset === 0 ? { offset: undefined } : {}),
+      ...(origin ? { position: undefined } : {}),
+    };
+  }
+  if (position !== undefined && offset === 0) return { offset: undefined };
+  return origin && offset !== undefined && offset !== 0 ? { position: undefined } : {};
+}
+
+/**
+ * A blank path or time bound and a filler paging field are only OMP's defaults, so they go.
  *
  * @param params - Parameters as OMP passed them on.
  * @returns {T} The same parameters with each placeholder unset.
  */
 function readParams<T extends Readonly<PlaceholderReadParams>>(params: T): T {
-  const { offset, position } = params;
-  const origin =
-    position !== undefined &&
-    position.message === 0 &&
-    position.block === 0 &&
-    position.character === 0;
   return {
     ...params,
     path: text(params.path),
     paths: list(params.paths),
     since: text(params.since),
     until: text(params.until),
-    ...(position !== undefined && offset === 0 ? { offset: undefined } : {}),
-    ...(origin && offset !== undefined && offset !== 0 ? { position: undefined } : {}),
+    ...pagingPlaceholders(params),
   };
 }
 

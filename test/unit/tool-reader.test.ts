@@ -5,7 +5,11 @@ import type {
   SourceReadOptions,
   SourceSummaryWindow,
 } from "../../src/core/types.ts";
-import { listSourceSessions, readSourceSession } from "../../src/tool-reader.ts";
+import {
+  listSourceSessions,
+  readSourceSession,
+  readSourceSessionTail,
+} from "../../src/tool-reader.ts";
 
 function message(
   sessionId: string,
@@ -132,5 +136,40 @@ describe("tool session reader", () => {
     expect(source.readOptions).toEqual({ sessionId: "wanted" });
     expect(result.total).toBe(3);
     expect(result.messages.map((item) => item.blocks[0]?.text)).toEqual(["second"]);
+  });
+  it("keeps the newest matching messages under their original indices", async () => {
+    const source = new FixtureSource();
+    source.messages.push(
+      message("wanted", "user", 1, "one"),
+      message("other", "user", 2, "ignore"),
+      { ...message("wanted", "user", 3, "guessed"), timestampSource: "file" },
+      message("wanted", "assistant", 4, "two"),
+      message("wanted", "user", 5, "three"),
+      message("wanted", "assistant", 6, "four"),
+    );
+
+    const last = await readSourceSessionTail(source, "wanted", { limit: 2 });
+    expect(source.readOptions).toEqual({ sessionId: "wanted" });
+    expect(last).toEqual({
+      total: 5,
+      messages: [source.messages[4], source.messages[5]],
+      indices: [3, 4],
+      inferredExcluded: 0,
+    });
+
+    const bounded = await readSourceSessionTail(source, "wanted", {
+      limit: 3,
+      range: { until: 5 },
+    });
+    expect(bounded.indices).toEqual([0, 2, 3]);
+    expect(bounded.inferredExcluded).toBe(1);
+
+    const short = await readSourceSessionTail(source, "wanted", { limit: 50, range: { since: 4 } });
+    expect(short.messages.map((item) => item.blocks[0]?.text)).toEqual(["two", "three", "four"]);
+    expect(short.inferredExcluded).toBe(0);
+
+    source.messages.push(message("wanted", "user", 7, "five"));
+    expect((await readSourceSessionTail(source, "wanted", { limit: 2 })).indices).toEqual([4, 5]);
+    await expect(readSourceSessionTail(source, "wanted", { limit: 0 })).rejects.toThrow(RangeError);
   });
 });

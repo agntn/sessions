@@ -45,7 +45,7 @@ OMP has models fill every optional field. Its validator drops `""` only where th
 - A blank or whitespace string, or `paths: []`.
 - A source already in `sources`.
 - A filler `lastHours` beside real `since` or `until` bounds.
-- A zero `offset` or `position` beside the other one.
+- A zero `offset` or `position` beside the other one or beside `fromEnd`.
 
 Leave `knownToolResults: []` alone. It is the documented way to start digest labels. A new optional field needs the same pass in `extensions/omp/`, or OMP can't call the tool at all. OMP does like filling in the blanks.
 

@@ -17,6 +17,7 @@ import type {
   Participant,
   SessionListFilter,
   SessionTimeRange,
+  Source,
 } from "./core/types.ts";
 import { quoted } from "./core/text.ts";
 import {
@@ -33,7 +34,13 @@ import {
 import { allSources } from "./index.ts";
 import type { SourceOptions } from "./index.ts";
 import { createSource } from "./sources/index.ts";
-import { listSourceSessions, readSourceSession, type ToolSessionSummary } from "./tool-reader.ts";
+import {
+  listSourceSessions,
+  readSourceSession,
+  readSourceSessionTail,
+  type ToolMessageWindow,
+  type ToolSessionSummary,
+} from "./tool-reader.ts";
 
 /** One text block plus the details a harness renders next to it. */
 export interface ToolResult<TDetails> {
@@ -81,6 +88,8 @@ export interface ReadDetails {
   returnedMessages: number;
   outputTruncated: boolean;
   nextPosition?: ReadPosition;
+  /** Set when the window is the session's tail. */
+  fromEnd?: true;
   /** With time bounds: messages the read skipped because their time is inferred from the session or file. */
   inferredExcluded?: number;
 }
@@ -115,6 +124,7 @@ export interface ReadParams extends SourceParams {
   sessionId: string;
   maxChars?: number;
   position?: ReadPosition;
+  fromEnd?: boolean;
 }
 
 interface SourceParamsInput {
@@ -146,6 +156,7 @@ interface ReadParamsInput extends SourceParamsInput {
   readonly sessionId: string;
   readonly maxChars?: number;
   readonly position?: Readonly<ReadPosition>;
+  readonly fromEnd?: boolean;
 }
 
 interface RenderableBlock {
@@ -734,6 +745,64 @@ function validateOffset(params: ReadParamsInput, total: number): void {
   throw new RangeError(`offset ${offset} is past the end, the session has ${count}`);
 }
 
+/** The page a read renders, where it starts and the tail notice. */
+interface SelectedWindow {
+  readonly window: ToolMessageWindow;
+  readonly position: ReadPosition;
+  readonly notice: string;
+  readonly details: Readonly<Pick<ReadDetails, "fromEnd">>;
+}
+
+/**
+ * Picks a page from a position or the session's tail.
+ *
+ * @param source - Native harness source.
+ * @param params - Read parameters as the caller passed them.
+ * @param selection - Exact session id, matching message limit and time bounds.
+ * @returns {Promise<SelectedWindow>} The selected page.
+ */
+async function selectWindow(
+  source: Readonly<Source>,
+  params: ReadParamsInput,
+  selection: {
+    readonly sessionId: string;
+    readonly limit: number;
+    readonly range?: SessionTimeRange;
+  },
+): Promise<SelectedWindow> {
+  const { sessionId, limit, range } = selection;
+  if (!params.fromEnd) {
+    const position = readPosition(params);
+    const window = await readSourceSession(source, sessionId, position.message, limit, range);
+    return { window, position, notice: "", details: {} };
+  }
+  if (params.offset !== undefined || params.position !== undefined) {
+    throw new RangeError("Use fromEnd without offset or position");
+  }
+  const window = await readSourceSessionTail(source, sessionId, { limit, range });
+  const position = { message: window.indices[0] ?? 0, block: 0, character: 0 };
+  const notice = tailNotice(window, !!range);
+  return { window, position, notice, details: { fromEnd: true } };
+}
+
+/**
+ * Says where a tail read landed.
+ *
+ * @param window - Tail indices and the session's message count.
+ * @param filtered - Whether time bounds selected the messages.
+ * @returns {string} One bracketed line, or an empty string when the tail is empty.
+ */
+function tailNotice(
+  window: Readonly<Pick<ToolMessageWindow, "indices" | "total">>,
+  filtered: boolean,
+): string {
+  const first = window.indices[0];
+  if (first === undefined) return "";
+  const count = window.indices.length;
+  const matching = filtered ? " matching" : "";
+  return `[Last ${count}${matching} ${count === 1 ? "message" : "messages"} of ${window.total}, from position ${first}.]\n`;
+}
+
 function readMaxChars(value?: number): number {
   const maxChars = value ?? DEFAULT_OUTPUT_CHARS;
   if (!Number.isInteger(maxChars) || maxChars < MIN_OUTPUT_CHARS || maxChars > MAX_OUTPUT_CHARS) {
@@ -1024,10 +1093,10 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
   const nativeSource = createSource(source, optionsFrom({ ...params, source }));
   if (!nativeSource.available()) throw new Error(unavailable(source, params));
 
-  const position = readPosition(params);
   const limit = messageLimit(params.limit);
   const maxChars = readMaxChars(params.maxChars);
-  const window = await readSourceSession(nativeSource, sessionId, position.message, limit, range);
+  const selected = await selectWindow(nativeSource, params, { sessionId, limit, range });
+  const { window, position } = selected;
   if (!window.total) throw new Error(`Session not found: ${source}:${quoted(sessionId)}`);
   validateOffset(params, window.total);
   const bounds = listedFilter(range);
@@ -1043,7 +1112,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
     window.nextMessage,
     window.total,
   );
-  const header = timeHeader + skipped + referenceHeader;
+  const header = timeHeader + selected.notice + skipped + referenceHeader;
   const output = messageWindow(
     referenceWindow(window, params, known),
     position,
@@ -1061,6 +1130,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
       limit,
       ...bounds,
       ...(range ? { inferredExcluded: window.inferredExcluded } : {}),
+      ...selected.details,
       totalMessages: window.total,
       returnedMessages: window.messages.length,
       outputTruncated: output.outputTruncated,

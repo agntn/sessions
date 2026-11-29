@@ -319,3 +319,48 @@ export async function readSourceSession(
   }
   return { total, messages, indices, nextMessage, inferredExcluded };
 }
+
+/** Size and time bounds of a tail read. */
+export interface ToolTailOptions {
+  readonly limit: number;
+  readonly range?: SessionTimeRange;
+}
+
+/**
+ * Reads the newest matching messages of one session in one pass.
+ *
+ * @param source - Native harness source.
+ * @param sessionId - Exact native session identifier.
+ * @param options - Matching messages to keep and optional inclusive bounds.
+ * @returns {Promise<ToolMessageWindow>} The newest matches, oldest first, under original indices.
+ */
+export async function readSourceSessionTail(
+  source: Readonly<Source>,
+  sessionId: string,
+  options: Readonly<ToolTailOptions>,
+): Promise<ToolMessageWindow> {
+  const { limit, range } = options;
+  validateWindow(0, limit, range);
+  const kept: { readonly message: Message; readonly index: number; readonly inferred: number }[] =
+    [];
+  let total = 0;
+  let inferred = 0;
+  const bounded = hasBounds(range);
+  for await (const message of source.read({ sessionId })) {
+    if (message.sessionId !== sessionId) continue;
+    const index = total++;
+    if (bounded && hasInferredTime(message)) inferred += 1;
+    else if (
+      messageInTimeRange(message, range) &&
+      kept.push({ message, index, inferred }) > limit
+    ) {
+      kept.shift();
+    }
+  }
+  return {
+    total,
+    messages: kept.map((entry) => entry.message),
+    indices: kept.map((entry) => entry.index),
+    inferredExcluded: inferred - (kept[0]?.inferred ?? 0),
+  };
+}

@@ -203,6 +203,65 @@ describe("session listing across harnesses", () => {
     });
   });
 
+  it("reads the tail with fromEnd and continues it after maxChars cuts it", async () => {
+    const path = join(directory, ".pi/agent/sessions");
+    const texts = ["first", "second", "x".repeat(1500), "last"];
+    const entries = [
+      { type: "session", version: 3, id: "long" },
+      ...texts.map((text, index) => ({
+        type: "message",
+        timestamp: `2026-09-20T0${index}:00:00Z`,
+        message: { role: "user", content: [{ type: "text", text }] },
+      })),
+    ];
+    writeFileSync(
+      join(path, "long.jsonl"),
+      entries.map((entry) => JSON.stringify(entry)).join("\n"),
+    );
+
+    const tail = await readSession({ source: "pi", sessionId: "long", fromEnd: true, limit: 2 });
+    expect(tail.details).toMatchObject({ fromEnd: true, offset: 2, totalMessages: 4 });
+    expect(tail.content[0]?.text).toMatch(/^\[Last 2 messages of 4, from position 2\.\]\n/);
+
+    const cut = await readSession({
+      source: "pi",
+      sessionId: "long",
+      fromEnd: true,
+      limit: 2,
+      maxChars: 1000,
+    });
+    expect(cut.details.outputTruncated).toBe(true);
+    const next = cut.details.nextPosition;
+    expect(next).toMatchObject({ message: 2, block: 0 });
+    const rest = await readSession({ source: "pi", sessionId: "long", position: next, limit: 2 });
+    const joined = `${cut.content[0]?.text}${rest.content[0]?.text}`;
+    expect(joined.split("x").length - 1).toBe(1500);
+    expect(rest.content[0]?.text).toContain("last");
+    expect(rest.details.nextPosition).toBeUndefined();
+
+    const bounded = await readSession({
+      source: "pi",
+      sessionId: "long",
+      fromEnd: true,
+      limit: 3,
+      until: "2026-09-20T01:00:00Z",
+    });
+    expect(bounded.details).toMatchObject({ offset: 0, returnedMessages: 2 });
+    expect(bounded.content[0]?.text).toContain("[Last 2 matching messages of 4, from position 0.]");
+
+    await expect(
+      readSession({ source: "pi", sessionId: "long", fromEnd: true, offset: 1 }),
+    ).rejects.toThrow("Use fromEnd without offset or position");
+    await expect(
+      readSession({
+        source: "pi",
+        sessionId: "long",
+        fromEnd: true,
+        until: "2026-09-19T00:00:00Z",
+      }),
+    ).resolves.toMatchObject({ details: { returnedMessages: 0, totalMessages: 4 } });
+  });
+
   it("asks for the database file when path is a directory", async () => {
     await expect(listSessions({ source: "opencode", path: directory })).rejects.toThrow(
       `opencode reads a database file, and ${JSON.stringify(directory)} is not a file.`,
@@ -419,6 +478,12 @@ describe("session listing across harnesses", () => {
     await expect(read("omp", { ...readBlank, offset: 1, position: origin })).resolves.toMatchObject(
       { details: { returnedMessages: 1 } },
     );
+    await expect(
+      read("omp", { ...readBlank, limit: 1, fromEnd: true, position: origin }),
+    ).resolves.toMatchObject({ details: { fromEnd: true, offset: 1, returnedMessages: 1 } });
+    await expect(
+      read("omp", { ...readBlank, fromEnd: false, position: origin }),
+    ).resolves.toMatchObject({ details: { offset: 0, returnedMessages: 2 } });
   });
 
   it("rejects empty time bounds through MCP with the field name", async () => {
