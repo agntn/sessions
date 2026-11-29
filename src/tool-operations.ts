@@ -721,6 +721,19 @@ function readPosition(params: ReadParamsInput): ReadPosition {
   return { message: position.message, block: position.block, character: position.character };
 }
 
+/**
+ * Says an offset ran past the end in the caller's own terms, not as `position.message`.
+ *
+ * @param params - Read parameters as the caller passed them.
+ * @param total - Messages in the session.
+ */
+function validateOffset(params: ReadParamsInput, total: number): void {
+  const { offset } = params;
+  if (params.position !== undefined || offset === undefined || offset <= total) return;
+  const count = `${total} ${total === 1 ? "message" : "messages"}`;
+  throw new RangeError(`offset ${offset} is past the end, the session has ${count}`);
+}
+
 function readMaxChars(value?: number): number {
   const maxChars = value ?? DEFAULT_OUTPUT_CHARS;
   if (!Number.isInteger(maxChars) || maxChars < MIN_OUTPUT_CHARS || maxChars > MAX_OUTPUT_CHARS) {
@@ -1016,6 +1029,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
   const maxChars = readMaxChars(params.maxChars);
   const window = await readSourceSession(nativeSource, sessionId, position.message, limit, range);
   if (!window.total) throw new Error(`Session not found: ${source}:${quoted(sessionId)}`);
+  validateOffset(params, window.total);
   const bounds = listedFilter(range);
   const timeHeader = range
     ? `[Message time: ${JSON.stringify(bounds)} (inclusive). Reuse these bounds when continuing. Positions use original message indices.]\n`

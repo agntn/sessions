@@ -182,6 +182,27 @@ describe("session listing across harnesses", () => {
     await expect(listSessions({ source: "pi", path })).rejects.toThrow(hint);
   });
 
+  it("names offset and the message count when offset runs past the end", async () => {
+    await expect(readSession({ source: "pi", sessionId: "updated", offset: 5000 })).rejects.toThrow(
+      "offset 5000 is past the end, the session has 2 messages",
+    );
+    await expect(readSession({ source: "pi", sessionId: "same", offset: 2 })).rejects.toThrow(
+      "offset 2 is past the end, the session has 1 message",
+    );
+    await expect(
+      readSession({
+        source: "pi",
+        sessionId: "same",
+        position: { message: 2, block: 0, character: 0 },
+      }),
+    ).rejects.toThrow("position.message must be between 0 and 1");
+    await expect(
+      readSession({ source: "pi", sessionId: "same", offset: 1 }),
+    ).resolves.toMatchObject({
+      details: { returnedMessages: 0, totalMessages: 1 },
+    });
+  });
+
   it("asks for the database file when path is a directory", async () => {
     await expect(listSessions({ source: "opencode", path: directory })).rejects.toThrow(
       `opencode reads a database file, and ${JSON.stringify(directory)} is not a file.`,
