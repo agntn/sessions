@@ -14,8 +14,9 @@ export type {
   SourceSummaryWindow,
   SessionTimeRange,
 } from "./core/types.ts";
-export { listSourceSessions, readSourceSession } from "./tool-reader.ts";
+export { listSourceSessions, readSourceSession, readSourceSessionTail } from "./tool-reader.ts";
 export type {
+  ToolTailOptions as SessionTailOptions,
   ToolSessionSummary as SessionSummary,
   ToolSummaryWindow as SessionSummaryWindow,
   ToolMessageWindow as SessionMessageWindow,

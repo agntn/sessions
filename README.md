@@ -78,7 +78,7 @@ if (reader.available()) {
 }
 ```
 
-And you're off. Moved your archive? Pass `create("claude", { path: "/custom/claude/projects" })`. Mind the archive size, though. `list()` hauls every message into memory. For big ones, `listSourceSessions` and `readSourceSession` read a page at a time.
+And you're off. Moved your archive? Pass `create("claude", { path: "/custom/claude/projects" })`. Mind the archive size, though. `list()` hauls every message into memory. For big ones, `listSourceSessions` and `readSourceSession` read a page at a time. Only after the newest messages? `readSourceSessionTail` skips the paging.
 
 More in the [public exports](./src/index.ts), [window types](./src/tool-reader.ts), [session contract](./src/core/session.ts) and [message types](./src/core/types.ts).
 
@@ -173,6 +173,8 @@ Your terminal prints exactly what the model gets from the tool. Agent says a ses
 ### Long sessions
 
 Copy the returned `position` to continue, and set `maxChars` to fit your budget. `since` and `until` cut a time window. Pass `knownToolResults` to swap tool output you already read for digest references. Every limit is in the [tool schemas](./src/tools.ts).
+
+Just catching up? Set `fromEnd` for the last `limit` messages, oldest first. No counting, no offset arithmetic, and a session that's still growing can't move the tail on you.
 
 Session text can contain private data. Only connect clients you trust with it.
 

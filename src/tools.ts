@@ -160,6 +160,7 @@ export const readTool = defineTool({
   guidelines: [
     "Get the exact session id from sessions_list.",
     "Set maxChars for the host's output budget and reuse the exact returned position to continue.",
+    "Set fromEnd to catch up on the newest messages without counting the session first.",
     "Sources without a native exact session filter still scan their archive for each call.",
   ],
   effect: "read",
@@ -180,6 +181,12 @@ export const readTool = defineTool({
         Type.Integer({ description: "Zero-based message offset. Defaults to 0.", minimum: 0 }),
       ),
       position: Type.Optional(readPosition),
+      fromEnd: Type.Optional(
+        Type.Boolean({
+          description:
+            "Read the last limit matching messages, oldest first, under their original indices. Time bounds apply first. Cannot be combined with offset or position.",
+        }),
+      ),
       knownToolResults: Type.Optional(
         Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), {
           maxItems: MAX_KNOWN_TOOL_RESULTS,
