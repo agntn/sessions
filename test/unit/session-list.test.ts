@@ -4,6 +4,7 @@ import type { ExtensionAPI as OmpAPI } from "@oh-my-pi/pi-coding-agent";
 import piExtension from "../../extensions/pi/sessions.ts";
 import ompExtension from "../../extensions/omp/sessions.ts";
 import { OpenCodeSource } from "../../src/sources/opencode.ts";
+import { PiSource } from "../../src/sources/pi.ts";
 import { listSourceSessions } from "../../src/tool-reader.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -212,6 +213,17 @@ describe("session listing across harnesses", () => {
       );
       const result = await listSessions({ sources: ["pi", "opencode"] });
       expect(result.details.failed?.[0]?.error).toBe(`${"x".repeat(300)}...`);
+    });
+
+    it("names every cause when no requested source answers", async () => {
+      vi.spyOn(PiSource.prototype, "read").mockImplementation(() => {
+        throw new Error("pi is locked too");
+      });
+      const listing = listSessions({ sources: ["pi", "opencode"] });
+      await expect(listing).rejects.toThrow(
+        "No source answered. Unreadable, so missing here: pi (pi is locked too), opencode (file is not a database).",
+      );
+      await expect(listing).rejects.toBeInstanceOf(AggregateError);
     });
 
     it("still fails when the unreadable source is all that was asked for", async () => {

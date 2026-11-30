@@ -993,9 +993,25 @@ async function collectSessions(
     total += window.total;
     sessions = [...sessions, ...window.sessions].sort(compareSessions).slice(0, nativeLimit);
   }
-  if (failures.length && (params.source !== undefined || !answered.length)) throw failures[0];
+  const failed = failures.map(failedSource);
+  if (failures.length && !answered.length) throw listingError(failures, failed);
   if (names.length !== 1) sessions = sessions.slice(offset);
-  return { sessions, total, sources: answered, failed: failures.map(failedSource) };
+  return { sessions, total, sources: answered, failed };
+}
+
+/**
+ * Keeps every cause when nothing answered, not just the first.
+ * @param failures - Every source that failed.
+ * @param failed - The same failures as header text.
+ * @returns {Error} The lone failure, or one naming them all.
+ */
+function listingError(
+  failures: readonly Readonly<SourceError>[],
+  failed: readonly FailedSource[],
+): Error {
+  const [first] = failures;
+  if (failures.length === 1 && first) return first;
+  return new AggregateError(failures, `No source answered.${failedNotice(failed)}`);
 }
 
 /** How much of a failed source's cause the listing repeats. */
