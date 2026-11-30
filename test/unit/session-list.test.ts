@@ -166,13 +166,62 @@ describe("session listing across harnesses", () => {
     await expect(listSessions({ sources: ["pi", "claude"] })).rejects.toThrow("No readable claude");
   });
 
-  it("names a failed source rather than returning an incomplete listing", async () => {
-    const path = join(directory, ".local/share/opencode");
-    mkdirSync(path, { recursive: true });
-    writeFileSync(join(path, "opencode.db"), "not a database");
-    await expect(listSessions({ sources: ["pi", "opencode"] })).rejects.toThrow(
-      "Unable to list opencode sessions",
+  describe("with an unreadable source", () => {
+    beforeEach(() => {
+      const path = join(directory, ".local/share/opencode");
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, "opencode.db"), "not a database");
+    });
+
+    it.each([
+      { params: { sources: ["pi", "opencode"] }, rows: ["pi:updated", "pi:same"] },
+      { params: {}, rows: ["codex:future", "codex:same"] },
+    ])(
+      "keeps the sources that answered and names the one that failed: $params",
+      async ({ params, rows }) => {
+        const result = await listSessions({ ...params, limit: 2 });
+        expect(result.details.sources).not.toContain("opencode");
+        expect(result.details.sources).toContain("pi");
+        expect(result.details.failed).toEqual([
+          { source: "opencode", error: "file is not a database" },
+        ]);
+        expect(result.details.sessions.map(({ source, id }) => `${source}:${id}`)).toEqual(rows);
+        expect(result.content[0]?.text).toContain(
+          "Unreadable, so missing here: opencode (file is not a database).",
+        );
+      },
     );
+
+    it("keeps a failed source's cause to one line without the input JSON.parse quotes", async () => {
+      let cause: unknown;
+      try {
+        JSON.parse("cfk_SECRET\n{");
+      } catch (error) {
+        cause = error;
+      }
+      vi.spyOn(OpenCodeSource.prototype, "summaryWindow").mockRejectedValue(cause);
+      const result = await listSessions({ sources: ["pi", "opencode"] });
+      const [failed] = result.details.failed ?? [];
+      expect(failed?.error).toBe("Unexpected token 'c', input is not valid JSON");
+      expect(result.content[0]?.text).not.toContain("SECRET");
+    });
+
+    it("cuts a long cause instead of repeating all of it", async () => {
+      vi.spyOn(OpenCodeSource.prototype, "summaryWindow").mockRejectedValue(
+        new Error("x".repeat(1000)),
+      );
+      const result = await listSessions({ sources: ["pi", "opencode"] });
+      expect(result.details.failed?.[0]?.error).toBe(`${"x".repeat(300)}...`);
+    });
+
+    it("still fails when the unreadable source is all that was asked for", async () => {
+      await expect(listSessions({ source: "opencode" })).rejects.toThrow(
+        "Unable to list opencode sessions",
+      );
+      await expect(listSessions({ sources: ["opencode"] })).rejects.toThrow(
+        "Unable to list opencode sessions",
+      );
+    });
   });
 
   it("asks for the directory when path is one session file", async () => {

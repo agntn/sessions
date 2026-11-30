@@ -10,6 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { sanitizeLine } from "@agntn/tools";
 import { assertDirectory } from "./core/cwd.ts";
 import type {
   Message,
@@ -67,6 +68,14 @@ export interface ListDetails {
   offset: number;
   total: number;
   sessions: SessionSummary[];
+  /** Sources that couldn't be read, so their sessions are missing here. */
+  failed?: readonly FailedSource[];
+}
+
+/** A source left out of a listing, with the reason its reader gave. */
+export interface FailedSource {
+  readonly source: string;
+  readonly error: string;
 }
 
 /** Exact position within a normalized session read. */
@@ -946,13 +955,20 @@ function listPaging(params: PagingInput): { offset: number; limit: number } {
   return { offset, limit };
 }
 
+interface CollectedSessions {
+  sessions: SessionSummary[];
+  total: number;
+  sources: string[];
+  failed: readonly FailedSource[];
+}
+
 async function collectSessions(
   params: ListParamsInput,
   names: readonly string[],
   range: SessionListFilter | undefined,
   offset: number,
   limit: number,
-): Promise<{ sessions: SessionSummary[]; total: number }> {
+): Promise<CollectedSessions> {
   const readers = names.map((source) => {
     const input = { ...params, source };
     const reader = createSource(source, optionsFrom(input));
@@ -963,17 +979,64 @@ async function collectSessions(
   const nativeLimit = names.length === 1 ? limit : offset + limit;
   let sessions: SessionSummary[] = [];
   let total = 0;
+  const answered: string[] = [];
+  const failures: SourceError[] = [];
   for (const reader of readers) {
     const window = await listSourceSessions(reader, nativeOffset, nativeLimit, range).catch(
-      (cause: unknown) => {
-        throw new Error(`Unable to list ${reader.name} sessions`, { cause });
-      },
+      (cause: unknown) => new SourceError(reader.name, cause),
     );
+    if (window instanceof SourceError) {
+      failures.push(window);
+      continue;
+    }
+    answered.push(reader.name);
     total += window.total;
     sessions = [...sessions, ...window.sessions].sort(compareSessions).slice(0, nativeLimit);
   }
+  if (failures.length && (params.source !== undefined || !answered.length)) throw failures[0];
   if (names.length !== 1) sessions = sessions.slice(offset);
-  return { sessions, total };
+  return { sessions, total, sources: answered, failed: failures.map(failedSource) };
+}
+
+/** How much of a failed source's cause the listing repeats. */
+const CAUSE_CHARS = 300;
+/** The excerpt `JSON.parse` quotes from the text it rejected. */
+const QUOTED_JSON_INPUT = /"[^]*"(?:\.\.\.)? is not valid JSON/g;
+
+/** A source that wouldn't list, with its name kept for the header. */
+class SourceError extends Error {
+  readonly source: string;
+
+  constructor(source: string, cause: unknown) {
+    super(`Unable to list ${source} sessions`, { cause });
+    this.source = source;
+  }
+}
+
+/**
+ * Keeps the reader's words on one short line, minus what `JSON.parse` quotes.
+ * @param error - A failed source listing.
+ * @returns {FailedSource} The source and the message of its cause.
+ */
+function failedSource(error: Readonly<SourceError>): FailedSource {
+  const { cause } = error;
+  const line = sanitizeLine(cause instanceof Error ? cause.message : String(cause)).replaceAll(
+    QUOTED_JSON_INPUT,
+    "input is not valid JSON",
+  );
+  const text = line.length > CAUSE_CHARS ? `${line.slice(0, CAUSE_CHARS).toWellFormed()}...` : line;
+  return { source: error.source, error: text };
+}
+
+/**
+ * Names the sources a listing had to leave out.
+ * @param failed - Sources that could not be read.
+ * @returns {string} A header sentence, or an empty string when every source answered.
+ */
+function failedNotice(failed: readonly FailedSource[] = []): string {
+  if (!failed.length) return "";
+  const reasons = failed.map(({ source, error }) => `${source} (${error})`).join(", ");
+  return ` Unreadable, so missing here: ${reasons}.`;
 }
 
 function listHeader(
@@ -995,7 +1058,7 @@ function listHeader(
   if (details.owner !== undefined) {
     header += ` Owner: ${quoted(details.owner)}. Sources that record no owner never match.`;
   }
-  return header;
+  return header + failedNotice(details.failed);
 }
 
 function listText(
@@ -1036,18 +1099,20 @@ export async function listSessions(params: ListParamsInput): Promise<ToolResult<
   const range = listFilter(params);
   const names = selectedSources(params);
   const { offset, limit } = listPaging(params);
-  const { sessions, total } = await collectSessions(params, names, range, offset, limit);
+  const collected = await collectSessions(params, names, range, offset, limit);
+  const { sessions, total, failed } = collected;
   const source = params.source?.trim() ?? "all";
   if (!total && !range && params.source && overrideLabel({ ...params, source })) {
     throw new Error(unavailable(source, { ...params, source }));
   }
   const details: ListDetails = {
     source,
-    sources: names,
+    sources: collected.sources,
     offset,
     total,
     sessions,
     ...listedFilter(range),
+    ...(failed.length ? { failed } : {}),
   };
   return {
     content: [{ type: "text", text: listText(details, params.source === undefined) }],
