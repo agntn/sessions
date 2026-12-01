@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { Message, Source } from "../../src/index.ts";
+import { mergedSource } from "../../src/sources/merged.ts";
 import {
   allSources,
   create,
@@ -238,6 +239,26 @@ describe("public harness registry", () => {
     expect(tail.messages.map((message) => message.blocks[0]?.text)).toEqual(["newest"]);
   });
 
+  it("closes every location when a merged read stops early", async () => {
+    const closed: string[] = [];
+    const part = (name: string): Source => ({
+      name: "fake",
+      available: () => true,
+      async *read() {
+        try {
+          yield message(name);
+          yield message(name);
+        } finally {
+          closed.push(name);
+        }
+      },
+    });
+    const stream = mergedSource([part("a"), part("b")]).read();
+    await stream.next();
+    await stream.return(undefined);
+    expect(closed.sort()).toEqual(["a", "b"]);
+  });
+
   it("lets paths win over path", async () => {
     customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
     writeFileSync(join(customPath, "only.jsonl"), claudeUser("picked", 0));
@@ -311,4 +332,20 @@ async function texts(source: Readonly<Source>): Promise<(string | undefined)[]> 
   const messages: Message[] = [];
   for await (const message of source.read()) messages.push(message);
   return messages.map((message) => message.blocks[0]?.text);
+}
+
+/**
+ * A minimal normalized message.
+ * @param text - Its only text block.
+ * @returns {Message} The message.
+ */
+function message(text: string): Message {
+  return {
+    source: "fake",
+    sessionId: "s",
+    role: "user",
+    timestamp: 0,
+    date: "1970-01-01",
+    blocks: [{ type: "text", text }],
+  };
 }

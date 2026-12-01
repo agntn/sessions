@@ -66,21 +66,24 @@ async function* readAll(
   parts: readonly Readonly<Source>[],
   options?: SourceReadOptions,
 ): AsyncGenerator<Message> {
-  const heads: Head[] = [];
-  for (const part of parts) {
-    if (!part.available()) continue;
-    const stream = part.read(options);
-    const first = await stream.next();
-    if (!first.done) heads.push({ stream, message: first.value });
-  }
-  while (heads.length > 0) {
-    const index = earliest(heads.map((head) => head.message.timestamp));
-    const head = heads[index];
-    if (!head) return;
-    yield head.message;
-    const next = await head.stream.next();
-    if (next.done) heads.splice(index, 1);
-    else head.message = next.value;
+  const streams = parts.filter((part) => part.available()).map((part) => part.read(options));
+  try {
+    const heads: Head[] = [];
+    for (const stream of streams) {
+      const first = await stream.next();
+      if (!first.done) heads.push({ stream, message: first.value });
+    }
+    while (heads.length > 0) {
+      const index = earliest(heads.map((head) => head.message.timestamp));
+      const head = heads[index];
+      if (!head) return;
+      yield head.message;
+      const next = await head.stream.next();
+      if (next.done) heads.splice(index, 1);
+      else head.message = next.value;
+    }
+  } finally {
+    await Promise.allSettled(streams.map(async (stream) => stream.return(undefined)));
   }
 }
 
