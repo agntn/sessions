@@ -341,9 +341,14 @@ describe("PiSource files", () => {
 
     const files = await new PiSource(directory).files();
 
-    expect(files.map((file) => [file.path, file.sessionId])).toEqual([
-      [child, "child"],
-      [parent, "parent"],
+    expect(files).toEqual([
+      { path: child, sessionId: "child", size: header("child").length, mtime: 1_700_000_000_000 },
+      {
+        path: parent,
+        sessionId: "parent",
+        size: header("parent").length,
+        mtime: 1_700_000_100_000,
+      },
     ]);
   });
 });

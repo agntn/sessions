@@ -358,11 +358,19 @@ describe("GeminiSource files", () => {
     utimesSync(first, 1_700_000_100, 1_700_000_100);
     utimesSync(second, 1_700_000_000, 1_700_000_000);
     symlinkSync(join(tempDir, "gone.json"), join(tempDir, "project-1", "chats", "dangling.json"));
+    writeFileSync(join(tempDir, "project-1", "chats", "broken.json"), "not json");
+    utimesSync(join(tempDir, "project-1", "chats", "broken.json"), 1_700_000_200, 1_700_000_200);
     const size = JSON.stringify({ messages: [] }).length;
 
     expect(await new GeminiSource(tempDir).files()).toEqual([
       { path: second, sessionId: "chat-002", size, mtime: 1_700_000_000_000 },
       { path: first, sessionId: "chat-001", size, mtime: 1_700_000_100_000 },
+      {
+        path: join(tempDir, "project-1", "chats", "broken.json"),
+        sessionId: "broken",
+        size: 8,
+        mtime: 1_700_000_200_000,
+      },
     ]);
   });
 });

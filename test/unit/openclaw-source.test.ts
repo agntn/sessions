@@ -488,9 +488,19 @@ describe("OpenClawSource files", () => {
       utimesSync(join(tempDir, "first.jsonl"), 1_700_000_100, 1_700_000_100);
       utimesSync(join(second, "second.jsonl"), 1_700_000_000, 1_700_000_000);
       const files = await new OpenClawSource([tempDir, second]).files();
-      expect(files.map((file) => [file.sessionId, file.size])).toEqual([
-        ["second", 2],
-        ["first", JSON.stringify({ type: "session" }).length],
+      expect(files).toEqual([
+        {
+          path: join(second, "second.jsonl"),
+          sessionId: "second",
+          size: 2,
+          mtime: 1_700_000_000_000,
+        },
+        {
+          path: join(tempDir, "first.jsonl"),
+          sessionId: "first",
+          size: JSON.stringify({ type: "session" }).length,
+          mtime: 1_700_000_100_000,
+        },
       ]);
     } finally {
       rmSync(second, { recursive: true, force: true });
