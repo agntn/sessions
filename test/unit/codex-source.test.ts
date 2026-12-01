@@ -664,19 +664,32 @@ describe("CodexSource archived sessions", () => {
     const live = join(tempDir, ".codex", "sessions");
     const renamed = join(live, "rollout-2026-03-11-renamed.json");
     const warm = join(live, "rollout-2026-03-12T10-00-00-warm.jsonl");
-    writeFileSync(renamed, JSON.stringify({ session: { id: "inside" } }));
+    const turn = { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] };
+    writeFileSync(renamed, JSON.stringify({ session: { id: "inside" }, items: [turn] }));
+    writeFileSync(
+      join(live, "rollout-2026-03-11-late.json"),
+      JSON.stringify({ items: [turn], session: { id: "trailing", note: "{" } }),
+    );
     writeFileSync(warm, "{}");
     writeFileSync(`${warm}.zst`, zstdCompressSync("{}"));
     utimesSync(renamed, new Date("2026-03-11T10:00:00Z"), new Date("2026-03-11T10:00:00Z"));
     utimesSync(warm, new Date("2026-03-12T10:00:00Z"), new Date("2026-03-12T10:00:00Z"));
+    utimesSync(
+      join(live, "rollout-2026-03-11-late.json"),
+      new Date("2026-03-11T11:00:00Z"),
+      new Date("2026-03-11T11:00:00Z"),
+    );
     const files = await new CodexSource().files();
+    const read = new Set((await collect(new CodexSource())).map((m) => m.sessionId));
 
     expect(files.map((file) => [file.sessionId, basename(file.path)])).toEqual([
       ["shelved", "rollout-2026-03-09T10-00-00-shelved.jsonl.zst"],
       ["live", "rollout-2026-03-10T10-00-00-live.jsonl"],
       ["inside", "rollout-2026-03-11-renamed.json"],
+      ["trailing", "rollout-2026-03-11-late.json"],
       ["warm", "rollout-2026-03-12T10-00-00-warm.jsonl"],
     ]);
+    expect(read).toEqual(new Set(["shelved", "live", "inside", "trailing"]));
   });
 
   it("reads the archive beside the dated tree by default", async () => {
