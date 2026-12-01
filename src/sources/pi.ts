@@ -66,7 +66,14 @@ function parseBlock(value: unknown): Block[] {
   }
 }
 
+/**
+ * Pi lets a user message carry its text as a bare string as well as in blocks.
+ *
+ * @param content - Native message content.
+ * @returns {Block[]} The blocks it holds.
+ */
 function parseBlocks(content: unknown): Block[] {
+  if (typeof content === "string") return textBlock("text", content);
   return Array.isArray(content) ? content.flatMap(parseBlock) : [];
 }
 
