@@ -58,9 +58,12 @@ function overridePaths(options?: SourceOptionsInput): readonly (string | undefin
   return options?.paths?.length ? options.paths : [options?.path];
 }
 
+/** Sources whose walk descends every subdirectory; the rest stop at a fixed depth. */
+const recursiveSources = new Set(["claude", "codex", "omp", "pi"]);
+
 /**
- * Drops repeats and, for directory sources, any entry inside another one, which every walk already
- * covers. Without it a session under both would be read twice.
+ * Drops repeats and, for sources that walk their directories recursively, any entry inside another
+ * one, which that walk already covers. Without it a session under both would be read twice.
  *
  * @param name - Registered harness source name.
  * @param paths - Caller's paths, in order.
@@ -71,7 +74,7 @@ function distinctPaths(name: string, paths: readonly string[]): string[] {
   const unique = resolved.filter(
     (entry, index) => resolved.findIndex((other) => other.full === entry.full) === index,
   );
-  if (databaseSources.has(name)) return unique.map((entry) => entry.path);
+  if (!recursiveSources.has(name)) return unique.map((entry) => entry.path);
   return unique
     .filter((entry) => !unique.some((other) => inside(entry.full, other.full)))
     .map((entry) => entry.path);

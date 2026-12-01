@@ -177,6 +177,21 @@ describe("public harness registry", () => {
     },
   );
 
+  it("keeps an openclaw directory nested in another listed one", async () => {
+    customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+    const archive = join(customPath, "archive");
+    mkdirSync(archive);
+    const line = JSON.stringify({
+      type: "message",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: [{ type: "text", text: "archived" }] },
+    });
+    writeFileSync(join(archive, "old.jsonl"), line + "\n");
+    expect(await texts(createSource("openclaw", { paths: [customPath, archive] }))).toEqual([
+      "archived",
+    ]);
+  });
+
   it("lets paths win over path", async () => {
     customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
     writeFileSync(join(customPath, "only.jsonl"), claudeUser("picked", 0));
