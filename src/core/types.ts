@@ -115,7 +115,7 @@ export interface SourceResumeOptions {
 
 /** What a session file gained since a position. */
 export interface SourceFileRead {
-  /** Everything new since the position, in one array. A cold file streams better through `read()`. */
+  /** All of it in one array. A cold file streams better through `read()`. */
   readonly messages: Message[];
   /** Opaque. Hand it back to the next read of this file and keep nothing else. */
   readonly position: string;
