@@ -113,6 +113,7 @@ export interface ToolMessageWindow {
 interface SnippetMessage {
   readonly role: Message["role"];
   readonly blocks: readonly { readonly type: string; readonly text?: string }[];
+  readonly author?: Readonly<Pick<Participant, "isBot">>;
 }
 
 function firstSnippet(message: Readonly<SnippetMessage>): string | undefined {
@@ -172,7 +173,7 @@ class SummaryDraft {
     if (this.userSnippet) return;
     const snippet = firstSnippet(message);
     if (!snippet) return;
-    if (message.role === "user") this.userSnippet = snippet;
+    if (message.role === "user" && !message.author?.isBot) this.userSnippet = snippet;
     else this.fallbackSnippet ??= snippet;
   }
 

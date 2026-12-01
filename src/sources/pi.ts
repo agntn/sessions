@@ -196,6 +196,24 @@ function transcriptHeader(path: string): TranscriptHeader {
 }
 
 /**
+ * The header an entry reads under. An extension message ahead of the header asks the header.
+ * @param entry - Transcript entry.
+ * @param header - Header settled so far.
+ * @param path - Transcript path.
+ * @returns {TranscriptHeader | undefined} The header, or nothing before one settles.
+ */
+function entryHeader(
+  entry: Readonly<Record<string, unknown>>,
+  header: Readonly<TranscriptHeader> | undefined,
+  path: string,
+): TranscriptHeader | undefined {
+  if (entry.type === "custom_message") return header ?? transcriptHeader(path);
+  const next = settledHeader(entry, header?.sessionId ?? sessionIdFromPath(path));
+  if (!next) return header;
+  return entry.type === "session" ? { ...header, ...next } : (header ?? next);
+}
+
+/**
  * Peeks a transcript's header; a file gone since the walk holds nothing.
  * @param path - Transcript path.
  * @param wanted - Exact session id.
@@ -271,14 +289,44 @@ export class PiSource implements Source {
     return existsSync(this.sessionsDir);
   }
 
-  private messageFromEntry(
+  /**
+   * A user turn the extension wrote, if the terminal showed it.
+   * @param entry - A `custom_message` entry.
+   * @param transcript - What the transcript shares.
+   * @returns {Message | undefined} The turn, or nothing for hidden context.
+   */
+  private extensionMessage(
     entry: Readonly<Record<string, unknown>>,
     transcript: Readonly<Transcript>,
   ): Message | undefined {
-    if (!isRecord(entry.message)) return undefined;
-    const role = nativeRole(entry.message.role);
+    if (!entry.display) return undefined;
+    const message = this.messageFromEntry(
+      entry,
+      { role: "user", content: entry.content },
+      transcript,
+    );
+    const name = scalarText(entry.customType) || "extension";
+    return message && { ...message, author: { platform: "extension", name, isBot: true } };
+  }
+
+  private nativeMessage(
+    entry: Readonly<Record<string, unknown>>,
+    transcript: Readonly<Transcript>,
+  ): Message | undefined {
+    if (entry.type === "custom_message") return this.extensionMessage(entry, transcript);
+    return entry.type === "message" && isRecord(entry.message)
+      ? this.messageFromEntry(entry, entry.message, transcript)
+      : undefined;
+  }
+
+  private messageFromEntry(
+    entry: Readonly<Record<string, unknown>>,
+    native: Readonly<Record<string, unknown>>,
+    transcript: Readonly<Transcript>,
+  ): Message | undefined {
+    const role = nativeRole(native.role);
     if (!role) return undefined;
-    const blocks = messageBlocks(role, entry.message);
+    const blocks = messageBlocks(role, native);
     if (blocks.length === 0) return undefined;
 
     const timestampText = scalarText(entry.timestamp);
@@ -294,7 +342,7 @@ export class PiSource implements Source {
       blocks,
       channel: { platform: "cli", name: this.name },
       author: role === "user" ? this.user : { platform: "cli", name: this.name, isBot: true },
-      ...modelOf(role, { id: entry.message.model, provider: entry.message.provider }),
+      ...modelOf(role, { id: native.model, provider: native.provider }),
       ...(transcript.cwd ? { context: { cwd: transcript.cwd } } : {}),
     };
   }
@@ -308,20 +356,14 @@ export class PiSource implements Source {
      * header, so the file stem remains the fallback for headerless or truncated
      * transcripts.
      */
-    let sessionId = sessionIdFromPath(file.path);
-    let cwd: string | undefined;
+    let header: TranscriptHeader | undefined;
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
       const entry = parseJsonRecord(line);
       if (!entry) continue;
-      const settled = settledSessionId(entry, sessionId);
-      if (settled === undefined) continue;
-      sessionId = settled;
-      if (foreignSession(sessionId, wanted)) return;
-      if (entry.type === "session") {
-        cwd = scalarText(entry.cwd) || cwd;
-        continue;
-      }
-      const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
+      header = entryHeader(entry, header, file.path);
+      if (!header) continue;
+      if (foreignSession(header.sessionId, wanted)) return;
+      const message = this.nativeMessage(entry, { ...header, mtime: file.mtime });
       if (message) yield message;
     }
   }
