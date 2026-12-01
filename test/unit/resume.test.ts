@@ -308,6 +308,48 @@ describe("codex resume", () => {
     expect(seen).toEqual([say("one"), say("two")]);
   });
 
+  it("hands the hook nothing from a zstd read it threw away", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl.zst");
+    const say = (text: string): unknown => ({
+      type: "event_msg",
+      timestamp: at(1),
+      payload: { type: "user_message", message: text },
+    });
+    const cut = JSON.stringify(say("x".repeat(500)));
+    writeFileSync(path, zstdCompressSync(`${jsonl([say("one")])}${cut}`));
+    const reader = new CodexSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, zstdCompressSync(jsonl([say("one"), say("two")])));
+    const seen: unknown[] = [];
+    const read = await reader.resume(path, {
+      position: first.position,
+      onRecord: (record) => seen.push(record.raw),
+    });
+
+    expect(read.restarted).toBe(true);
+    expect(seen).toEqual([say("one"), say("two")]);
+  });
+
+  it("hands the hook each record as the read reaches it", async () => {
+    const base = root();
+    const records = fixtures[1]?.records ?? [];
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
+    writeFileSync(path, jsonl(records.slice(0, 2)));
+    const reader = new CodexSource(base);
+    const first = await reader.resume(path);
+
+    appendFileSync(path, jsonl(records.slice(2)));
+    const calls: unknown[][] = [];
+    await reader.resume(path, {
+      position: first.position,
+      onRecord: (...args: readonly unknown[]) => calls.push([...args]),
+    });
+
+    expect(calls.map((args) => args.length)).toEqual([1, 1, 1]);
+  });
+
   it("hands the hook only the records past the position", async () => {
     const base = root();
     const records = fixtures[1]?.records ?? [];
