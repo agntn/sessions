@@ -327,6 +327,22 @@ describe("gemini resume", () => {
     expect(third.restarted).toBe(true);
   });
 
+  it("starts over when a rewrite edits an entry before the last one", async () => {
+    const base = root();
+    const path = join(base, "project", "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const reply = { type: "gemini", timestamp: at(2), content: "same" };
+    writeFileSync(path, JSON.stringify({ messages: [{ type: "user", content: "a" }, reply] }));
+    const reader = new GeminiSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, JSON.stringify({ messages: [{ type: "user", content: "b" }, reply] }));
+    const second = await reader.resume(path, { position: first.position });
+
+    expect(second.restarted).toBe(true);
+    expect(second.messages.map((message) => message.blocks[0]?.text)).toEqual(["b", "same"]);
+  });
+
   it("starts over when a rewrite keeps the count but not the entries", async () => {
     const base = root();
     const path = join(base, "project", "chats", "chat.json");

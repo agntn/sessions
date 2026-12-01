@@ -13,7 +13,7 @@ const NEWLINE = 0x0a;
 interface FilePosition {
   /** Bytes already handed out, or items for a file read whole. */
   readonly offset: number;
-  /** Hash of what sits right before `offset`, so a rewritten file shows. */
+  /** Hash of what `offset` covered: its last bytes, or every item. A rewritten file shows. */
   readonly guard: string;
   readonly state?: unknown;
 }
@@ -251,15 +251,15 @@ interface ItemsResume {
 }
 
 /**
- * Hash of the item a position stopped after, in a file read whole.
+ * Hash of every item a position covered, in a file read whole.
  * @param items - Native items in file order.
  * @param offset - Items already handed out.
  * @returns {string} The guard.
  */
 function itemsGuard(items: readonly unknown[], offset: number): string {
-  return offset === 0
-    ? ""
-    : digest(Buffer.from(JSON.stringify(items[offset - 1]) ?? "").toString("latin1"));
+  if (offset === 0) return "";
+  const covered = JSON.stringify(items.slice(0, offset));
+  return digest(Buffer.from(covered).toString("latin1"));
 }
 
 /**
