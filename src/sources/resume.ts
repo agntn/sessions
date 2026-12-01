@@ -1,0 +1,278 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { pipeline, type Readable } from "node:stream";
+import { createZstdDecompress } from "node:zlib";
+import type { Message, SourceFileRead } from "../core/types.ts";
+import { isRecord, parseJsonRecord } from "./parsing.ts";
+
+/** Bytes before a position that must still match for a read to pick up there. */
+const GUARD_BYTES = 64;
+const NEWLINE = 0x0a;
+
+/** What the caller's opaque `position` holds. */
+interface FilePosition {
+  /** Bytes already handed out, or items for a file read whole. */
+  readonly offset: number;
+  /** Hash of what sits right before `offset`, so a rewritten file shows. */
+  readonly guard: string;
+  readonly state?: unknown;
+}
+
+const START: FilePosition = { offset: 0, guard: "" };
+
+/** One file read's parser, from line to line and from read to read. */
+export interface LineState {
+  /** Parses one complete line into the message it makes, if any. */
+  readonly take: (line: string) => Message | undefined;
+  /** Plain JSON the next read starts from. */
+  readonly save: () => unknown;
+}
+
+/**
+ * Short digest of a guard window.
+ * @param bytes - Bytes as latin1 text, one character each.
+ * @returns {string} The digest.
+ */
+function digest(bytes: string): string {
+  return createHash("sha256").update(bytes, "latin1").digest("base64url").slice(0, 22);
+}
+
+/**
+ * A text field of a saved parser state.
+ * @param state - State from a position.
+ * @param key - Field name.
+ * @returns {string | undefined} The text, when the state has it.
+ */
+export function savedText(state: unknown, key: string): string | undefined {
+  if (!isRecord(state)) return undefined;
+  const value = state[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Seals a position for the caller.
+ * @param position - Where the read stopped.
+ * @returns {string} The opaque position.
+ */
+function encodePosition(position: Readonly<FilePosition>): string {
+  return Buffer.from(JSON.stringify(position)).toString("base64url");
+}
+
+/**
+ * Opens a caller's position; anything else reads as no position at all.
+ * @param text - Position from an earlier read.
+ * @returns {FilePosition | undefined} The position, when it is one.
+ */
+function decodePosition(text: string | undefined): FilePosition | undefined {
+  const value = parseJsonRecord(Buffer.from(text ?? "", "base64url").toString("utf8"));
+  if (!value || !isOffset(value.offset) || typeof value.guard !== "string") return undefined;
+  return { offset: value.offset, guard: value.guard, state: value.state };
+}
+
+/**
+ * Whether a value can be a byte or item offset.
+ * @param value - Untrusted value.
+ * @returns {boolean} A non-negative safe integer.
+ */
+function isOffset(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Splits decoded bytes into complete lines, keeping the bytes right before the last one. */
+class LineSplitter {
+  /** Bytes `drain()` and `skip()` work through next. */
+  chunk: Buffer = Buffer.alloc(0);
+  /** Absolute offset of the first byte of `chunk`. */
+  at: number;
+  /** Offset just past the last complete line. */
+  end: number;
+  private tail: Buffer = Buffer.alloc(0);
+  private line: Buffer[] = [];
+
+  constructor(start: number) {
+    this.at = start;
+    this.end = start;
+  }
+
+  /** @returns {string} Hash of the bytes before `end`. */
+  guard(): string {
+    return digest(this.tail.toString("latin1"));
+  }
+
+  /**
+   * Passes over bytes a previous read already handed out.
+   * @param count - Bytes of `chunk` to pass.
+   */
+  skip(count: number): void {
+    const passed = this.chunk.subarray(0, count);
+    this.tail = Buffer.concat([this.tail, passed.subarray(-GUARD_BYTES)]).subarray(-GUARD_BYTES);
+    this.chunk = this.chunk.subarray(count);
+    this.at += count;
+    this.end = this.at;
+  }
+
+  /**
+   * The complete lines in `chunk`; a cut one waits for the next.
+   * @returns {string[]} Lines without their newline.
+   */
+  drain(): string[] {
+    const { chunk } = this;
+    const carried = this.line;
+    const lines: string[] = [];
+    let from = 0;
+    for (let cut = chunk.indexOf(NEWLINE); cut !== -1; cut = chunk.indexOf(NEWLINE, from)) {
+      const piece = chunk.subarray(from, cut);
+      lines.push((from === 0 ? Buffer.concat([...carried, piece]) : piece).toString("utf8"));
+      this.line = [];
+      from = cut + 1;
+    }
+    if (from > 0) {
+      const before = from < GUARD_BYTES ? [this.tail, ...carried] : [];
+      const done = chunk.subarray(Math.max(0, from - GUARD_BYTES), from);
+      this.tail = Buffer.concat([...before, done]).subarray(-GUARD_BYTES);
+      this.end = this.at + from;
+    }
+    this.line.push(chunk.subarray(from));
+    this.at += chunk.length;
+    return lines;
+  }
+}
+
+/** Complete JSONL lines after a position, plain or zstd. */
+class FileLines {
+  /** Whether the bytes before the position are still there and unchanged. */
+  held = true;
+  private readonly path: string;
+  private readonly position: FilePosition;
+  private readonly split: LineSplitter;
+  private checked: boolean;
+
+  constructor(path: string, position: Readonly<FilePosition>) {
+    this.path = path;
+    this.position = position;
+    this.checked = position.offset === 0;
+    this.split = new LineSplitter(this.zstd() ? 0 : Math.max(0, position.offset - GUARD_BYTES));
+  }
+
+  /** @returns {Omit<FilePosition, "state">} Where the next read starts. */
+  end(): Omit<FilePosition, "state"> {
+    return { offset: this.split.end, guard: this.split.guard() };
+  }
+
+  /** @returns {boolean} Zstd, which can't seek, so it decodes from the top and skips. */
+  private zstd(): boolean {
+    return this.path.endsWith(".zst");
+  }
+
+  /**
+   * Skips to the position, then checks what sits before it.
+   * @returns {boolean} Whether lines may follow.
+   */
+  private reached(): boolean {
+    if (this.checked) return this.held;
+    const { split, position } = this;
+    split.skip(Math.min(split.chunk.length, position.offset - split.at));
+    if (split.at < position.offset) return false;
+    this.checked = true;
+    this.held = split.guard() === position.guard;
+    return this.held;
+  }
+
+  /** @yields {string} Each complete line after the position. */
+  async *lines(): AsyncGenerator<string> {
+    const file = createReadStream(this.path, { start: this.split.at });
+    const input: Readable = this.zstd() ? pipeline(file, createZstdDecompress(), () => {}) : file;
+    try {
+      for await (const chunk of input as AsyncIterable<Buffer>) {
+        this.split.chunk = chunk;
+        if (this.reached()) yield* this.split.drain();
+        else if (!this.held) return;
+      }
+      this.held &&= this.checked;
+    } finally {
+      input.destroy();
+    }
+  }
+}
+
+/**
+ * Reads the complete lines after a position.
+ * @param path - JSONL file, zstd compressed when it ends in `.zst`.
+ * @param options - Where to start and the parser state there.
+ * @param options.position - Decoded position.
+ * @param options.state - Parser for this read.
+ * @returns {Promise<{ held: boolean; read: Omit<SourceFileRead, "restarted"> }>} What it found.
+ */
+async function readLines(
+  path: string,
+  { position, state }: { readonly position: FilePosition; readonly state: LineState },
+): Promise<{ held: boolean; read: Omit<SourceFileRead, "restarted"> }> {
+  const lines = new FileLines(path, position);
+  const messages: Message[] = [];
+  for await (const line of lines.lines()) {
+    const message = state.take(line);
+    if (message) messages.push(message);
+  }
+  const next = encodePosition({ ...lines.end(), state: state.save() });
+  return { held: lines.held, read: { messages, position: next } };
+}
+
+/**
+ * Reads a JSONL session file from where the last read stopped.
+ * @param path - Session file.
+ * @param options - The caller's position and a parser factory.
+ * @param options.position - Position from the previous read of this file.
+ * @param options.open - Builds the parser from a saved state, or a fresh one.
+ * @returns {Promise<SourceFileRead>} New messages and the next position.
+ */
+export async function resumeLines(
+  path: string,
+  options: {
+    readonly position?: string;
+    readonly open: (state?: unknown) => LineState;
+  },
+): Promise<SourceFileRead> {
+  const position = decodePosition(options.position);
+  const resumed = await readLines(path, {
+    position: position ?? START,
+    state: options.open(position?.state),
+  });
+  if (resumed.held) return { ...resumed.read, restarted: Boolean(options.position) && !position };
+  const fresh = await readLines(path, { position: START, state: options.open() });
+  return { ...fresh.read, restarted: true };
+}
+
+/** Where {@link resumeItems} picks a file up. */
+interface ItemsResume {
+  /** First item the position didn't cover. */
+  readonly start: number;
+  readonly restarted: boolean;
+  readonly position: string;
+}
+
+/**
+ * Hash of the item a position stopped after, in a file read whole.
+ * @param items - Native items in file order.
+ * @param offset - Items already handed out.
+ * @returns {string} The guard.
+ */
+function itemsGuard(items: readonly unknown[], offset: number): string {
+  return offset === 0
+    ? ""
+    : digest(Buffer.from(JSON.stringify(items[offset - 1]) ?? "").toString("latin1"));
+}
+
+/**
+ * Where a file read whole picks up: past the items an unchanged position covered.
+ * @param items - Native items in file order.
+ * @param position - Position from the previous read of this file.
+ * @returns {ItemsResume} First new item and the next position.
+ */
+export function resumeItems(items: readonly unknown[], position?: string): ItemsResume {
+  const next = encodePosition({ offset: items.length, guard: itemsGuard(items, items.length) });
+  const decoded = decodePosition(position);
+  if (!decoded) return { start: 0, restarted: Boolean(position), position: next };
+  const { offset, guard } = decoded;
+  const held = offset <= items.length && itemsGuard(items, offset) === guard;
+  return { start: held ? offset : 0, restarted: !held, position: next };
+}

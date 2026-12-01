@@ -8,10 +8,13 @@ import type {
   Participant,
   Source,
   SourceFile,
+  SourceFileRead,
   SourceReadOptions,
+  SourceResumeOptions,
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 const RE_DISCORD_DM = /^\[Discord (\S+) user id:(\d+)/;
 const RE_DISCORD_GUILD = /^\[Discord Guild #(\S+) channel id:(\d+)[^\]]*\] (.+?)(?:: | \()/;
@@ -207,6 +210,21 @@ function channelFromContext(context: StringContext | undefined): Channel | undef
   }
 }
 
+/**
+ * The session context a saved state carries, text fields only.
+ * @param state - State from a position.
+ * @returns {StringContext | undefined} The context, when there was one.
+ */
+function savedContext(state: unknown): StringContext | undefined {
+  const saved = isRecord(state) ? state.sessionContext : undefined;
+  if (!isRecord(saved)) return undefined;
+  return Object.fromEntries(
+    Object.entries(saved).flatMap(([key, value]) =>
+      typeof value === "string" ? [[key, value]] : [],
+    ),
+  );
+}
+
 function timestampForEntry(
   entry: Readonly<Record<string, unknown>>,
   sessionTimestamp: string,
@@ -270,22 +288,24 @@ export class OpenClawSource implements Source {
     };
   }
 
-  private async *readFile(file: SessionFile): AsyncGenerator<Message> {
+  /**
+   * Turns a transcript's lines into messages, carrying the session header and context.
+   * @param file - Transcript.
+   * @param state - What an earlier read ended on.
+   * @returns {LineState} The parser.
+   */
+  private lines(file: Readonly<SessionFile>, state?: unknown): LineState {
     const sessionId = sessionIdFromPath(file.path);
-    const lines = jsonlLines(file.path);
-    let sessionTimestamp = "";
-    let sessionContext: StringContext | undefined;
-    let cwd: string | undefined;
-
-    for await (const line of lines) {
+    let sessionTimestamp = savedText(state, "sessionTimestamp") ?? "";
+    let cwd = savedText(state, "cwd");
+    let sessionContext = savedContext(state);
+    const take = (line: string): Message | undefined => {
       const entry = parseJsonRecord(line);
-      if (!entry) continue;
-      if (entry.type === "session") {
+      if (entry?.type === "session") {
         sessionTimestamp = scalarText(entry.timestamp) ?? sessionTimestamp;
         cwd = scalarText(entry.cwd) || cwd;
-        continue;
       }
-      if (entry.type !== "message") continue;
+      if (entry?.type !== "message") return undefined;
       const normalized = this.normalizeEntry(
         entry,
         sessionId,
@@ -293,11 +313,34 @@ export class OpenClawSource implements Source {
         sessionContext,
         file.mtime,
       );
-      if (!normalized) continue;
+      if (!normalized) return undefined;
       sessionContext = normalized.sessionContext;
       const { message } = normalized;
-      yield cwd ? { ...message, context: { ...message.context, cwd } } : message;
+      return cwd ? { ...message, context: { ...message.context, cwd } } : message;
+    };
+    return { take, save: () => ({ sessionTimestamp, cwd, sessionContext }) };
+  }
+
+  private async *readFile(file: SessionFile): AsyncGenerator<Message> {
+    const lines = this.lines(file);
+    for await (const line of jsonlLines(file.path)) {
+      const message = lines.take(line);
+      if (message) yield message;
     }
+  }
+
+  /**
+   * Picks up a transcript with the session context an earlier read settled.
+   * @param path - Transcript from `files()`.
+   * @param options - Position from the last read; OpenClaw has no record hook yet.
+   * @returns {Promise<SourceFileRead>} New messages and the next position.
+   */
+  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: statSync(path).mtimeMs };
+    return resumeLines(path, {
+      position: options?.position,
+      open: (state) => this.lines(file, state),
+    });
   }
 
   files(): Promise<SourceFile[]> {

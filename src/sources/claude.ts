@@ -10,11 +10,14 @@ import type {
   Participant,
   Source,
   SourceFile,
+  SourceFileRead,
   SourceReadOptions,
+  SourceResumeOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 interface SessionFile {
   readonly path: string;
@@ -318,12 +321,23 @@ export class ClaudeSource implements Source {
     };
   }
 
-  private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
+  /**
+   * Turns a transcript's lines into messages, carrying `cwd` along.
+   * @param file - Transcript.
+   * @param options - Record hook and the `cwd` an earlier read ended on.
+   * @param options.onRecord - Gets every native record.
+   * @param options.state - Saved state.
+   * @returns {LineState} The parser.
+   */
+  private lines(
+    file: Readonly<SessionFile>,
+    { onRecord, state }: { readonly onRecord?: RecordHook; readonly state?: unknown },
+  ): LineState {
     const sessionId = sessionIdFromPath(file.path);
-    let cwd: string | undefined;
-    for await (const line of jsonlLines(file.path)) {
+    let cwd = savedText(state, "cwd");
+    const take = (line: string): Message | undefined => {
       const entry = parseJsonRecord(line);
-      if (!entry) continue;
+      if (!entry) return undefined;
       cwd = scalarText(entry.cwd) || cwd;
       const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
       onRecord?.({
@@ -333,8 +347,25 @@ export class ClaudeSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
+      return message;
+    };
+    return { take, save: () => (cwd ? { cwd } : {}) };
+  }
+
+  private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
+    const lines = this.lines(file, { onRecord });
+    for await (const line of jsonlLines(file.path)) {
+      const message = lines.take(line);
       if (message) yield message;
     }
+  }
+
+  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: statSync(path).mtimeMs };
+    return resumeLines(path, {
+      position: options?.position,
+      open: (state) => this.lines(file, { onRecord: options?.onRecord, state }),
+    });
   }
 
   files(): Promise<SourceFile[]> {

@@ -7,10 +7,19 @@ import {
   readSync,
   statSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Source, SourceFile, SourceReadOptions } from "../core/types.ts";
+import type {
+  Block,
+  Message,
+  Source,
+  SourceFile,
+  SourceFileRead,
+  SourceReadOptions,
+  SourceResumeOptions,
+} from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles, fileName } from "./files.ts";
 import {
@@ -21,6 +30,7 @@ import {
   parseJsonRecord,
   scalarText,
 } from "./parsing.ts";
+import { type LineState, resumeItems, resumeLines } from "./resume.ts";
 
 interface SessionFile {
   readonly path: string;
@@ -230,10 +240,58 @@ async function filesInDirectory(
   return files.filter((file) => kept.has(sessionIdFromPath(file.path)));
 }
 
+/**
+ * A short key for one turn, so a saved position doesn't carry its text.
+ * @param timestamp - Native timestamp.
+ * @param text - Turn text.
+ * @returns {string} The key.
+ */
+function mirrorKey(timestamp: number, text: string): string {
+  return createHash("sha256").update(`${timestamp}\0${text}`).digest("base64url");
+}
+
+/** What a resumed read needs of {@link MirrorTracker}. */
+interface MirrorState {
+  readonly events: [string, number][];
+  readonly responses: [string, number][];
+  readonly timestamp?: number;
+}
+
+/**
+ * Count entries from a saved state.
+ * @param value - Untrusted saved entries.
+ * @returns {Map<string, number>} The counts it holds.
+ */
+function savedCounts(value: unknown): Map<string, number> {
+  if (!Array.isArray(value)) return new Map();
+  return new Map(
+    value.flatMap((entry) =>
+      Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "number"
+        ? [[entry[0], entry[1]] as const]
+        : [],
+    ),
+  );
+}
+
 class MirrorTracker {
-  private eventKeys = new Map<string, number>();
-  private responseKeys = new Map<string, number>();
+  private eventKeys: Map<string, number>;
+  private responseKeys: Map<string, number>;
   private timestamp: number | undefined;
+
+  constructor(state?: unknown) {
+    const saved = isRecord(state) ? state : {};
+    this.eventKeys = savedCounts(saved.events);
+    this.responseKeys = savedCounts(saved.responses);
+    this.timestamp = typeof saved.timestamp === "number" ? saved.timestamp : undefined;
+  }
+
+  save(): MirrorState {
+    return {
+      events: [...this.eventKeys],
+      responses: [...this.responseKeys],
+      ...(this.timestamp === undefined ? {} : { timestamp: this.timestamp }),
+    };
+  }
 
   private start(timestamp: number): void {
     if (timestamp === this.timestamp) return;
@@ -269,7 +327,7 @@ class MirrorTracker {
   event(nativeTimestamp: number | undefined, text: string): boolean {
     if (nativeTimestamp === undefined) return false;
     this.start(nativeTimestamp);
-    const key = `${nativeTimestamp}\0${text}`;
+    const key = mirrorKey(nativeTimestamp, text);
     if (this.consumeResponse(key)) return true;
     this.rememberEvent(key);
     return false;
@@ -278,28 +336,49 @@ class MirrorTracker {
   response(nativeTimestamp: number | undefined, text: string): boolean {
     if (nativeTimestamp === undefined) return false;
     this.start(nativeTimestamp);
-    const key = `${nativeTimestamp}\0${text}`;
+    const key = mirrorKey(nativeTimestamp, text);
     if (this.consumeEvent(key)) return true;
     this.rememberResponse(key);
     return false;
   }
 }
 
+/** The rollout a {@link JsonlNormalizer} reads, and where an earlier read left it. */
+interface NormalizerRollout {
+  readonly sessionId: string;
+  readonly mtime: number;
+  readonly userName: string;
+  readonly state?: unknown;
+}
+
 class JsonlNormalizer {
   private cwd: string | undefined;
   /** Whatever the latest `turn_context` said. */
   private model: Pick<Message, "model"> = {};
-  private mirrors = new MirrorTracker();
+  private mirrors: MirrorTracker;
   private source: string;
   private sessionId: string;
   private mtime: number;
   private userName: string;
 
-  constructor(source: string, sessionId: string, mtime: number, userName: string) {
+  constructor(source: string, rollout: Readonly<NormalizerRollout>) {
     this.source = source;
-    this.sessionId = sessionId;
-    this.mtime = mtime;
-    this.userName = userName;
+    this.sessionId = rollout.sessionId;
+    this.mtime = rollout.mtime;
+    this.userName = rollout.userName;
+    const saved = isRecord(rollout.state) ? rollout.state : {};
+    this.cwd = scalarText(saved.cwd) || undefined;
+    this.model = modelOf("assistant", { id: saved.model });
+    this.mirrors = new MirrorTracker(saved.mirrors);
+  }
+
+  /** @returns {Record<string, unknown>} Plain JSON a later read resumes from. */
+  save(): Record<string, unknown> {
+    return {
+      ...(this.cwd ? { cwd: this.cwd } : {}),
+      ...(this.model.model ? { model: this.model.model.id } : {}),
+      mirrors: this.mirrors.save(),
+    };
   }
 
   private eventMessage(
@@ -484,12 +563,31 @@ export class CodexSource implements Source {
 
   private *readJsonSession(file: SessionFile, options?: SourceReadOptions): Generator<Message> {
     const rollout = legacyRollout(file, options?.sessionId);
-    if (!rollout) return;
-    const { session, items } = rollout;
+    if (rollout) yield* this.jsonMessages(file, { rollout, onRecord: options?.onRecord, start: 0 });
+  }
+
+  /**
+   * Messages of a legacy rollout's items from `start` on.
+   * @param file - Legacy JSON rollout.
+   * @param options - Parsed rollout, record hook and first item.
+   * @param options.rollout - Its session and items.
+   * @param options.onRecord - Gets every native record.
+   * @param options.start - Items already handed out.
+   * @yields {Message} Each message.
+   */
+  private *jsonMessages(
+    file: Readonly<SessionFile>,
+    options: {
+      readonly rollout: NonNullable<ReturnType<typeof legacyRollout>>;
+      readonly onRecord?: RecordHook;
+      readonly start: number;
+    },
+  ): Generator<Message> {
+    const { session, items } = options.rollout;
     for (const [index, item] of items.entries()) {
-      if (!isRecord(item)) continue;
+      if (index < options.start || !isRecord(item)) continue;
       const message = this.jsonItemMessage(item, session, session.timestamp + index);
-      options?.onRecord?.({
+      options.onRecord?.({
         source: this.name,
         sessionId: session.id,
         file: file.path,
@@ -523,15 +621,28 @@ export class CodexSource implements Source {
     };
   }
 
-  private async *readJsonlSession(
-    file: SessionFile,
-    onRecord?: RecordHook,
-  ): AsyncGenerator<Message> {
+  /**
+   * Turns a rollout's lines into messages.
+   * @param file - JSONL rollout.
+   * @param options - Record hook and the state an earlier read ended on.
+   * @param options.onRecord - Gets every native record.
+   * @param options.state - Saved normalizer state.
+   * @returns {LineState} The parser.
+   */
+  private lines(
+    file: Readonly<SessionFile>,
+    { onRecord, state }: { readonly onRecord?: RecordHook; readonly state?: unknown },
+  ): LineState {
     const sessionId = sessionIdFromPath(file.path);
-    const normalizer = new JsonlNormalizer(this.name, sessionId, file.mtime, this.userName);
-    for await (const line of jsonlLines(file.path)) {
+    const normalizer = new JsonlNormalizer(this.name, {
+      sessionId,
+      mtime: file.mtime,
+      userName: this.userName,
+      state,
+    });
+    const take = (line: string): Message | undefined => {
       const entry = parseJsonRecord(line);
-      if (!entry) continue;
+      if (!entry) return undefined;
       const message = normalizer.normalize(entry);
       onRecord?.({
         source: this.name,
@@ -540,8 +651,39 @@ export class CodexSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
+      return message;
+    };
+    return { take, save: () => normalizer.save() };
+  }
+
+  private async *readJsonlSession(
+    file: SessionFile,
+    onRecord?: RecordHook,
+  ): AsyncGenerator<Message> {
+    const lines = this.lines(file, { onRecord });
+    for await (const line of jsonlLines(file.path)) {
+      const message = lines.take(line);
       if (message) yield message;
     }
+  }
+
+  /**
+   * A legacy JSON rollout is rewritten whole, so its position counts items.
+   * @param file - Legacy JSON rollout.
+   * @param options - Position and record hook.
+   * @returns {SourceFileRead} The items past the position.
+   */
+  private resumeJson(
+    file: Readonly<SessionFile>,
+    options?: Readonly<SourceResumeOptions>,
+  ): SourceFileRead {
+    const rollout = legacyRollout(file);
+    const resumed = resumeItems(rollout?.items ?? [], options?.position);
+    const { start, position, restarted } = resumed;
+    const messages = rollout
+      ? [...this.jsonMessages(file, { rollout, onRecord: options?.onRecord, start })]
+      : [];
+    return { messages, position, restarted };
   }
 
   /**
@@ -571,6 +713,24 @@ export class CodexSource implements Source {
     const sessionOf = (path: string): string =>
       formats.get(path) === "json" ? legacySessionId(path) : sessionIdFromPath(path);
     return Promise.resolve(listedFiles([...formats.keys()], sessionOf));
+  }
+
+  /**
+   * A zstd rollout decodes from the top every time, but hands out only what is new.
+   * @param path - Rollout from `files()`.
+   * @param options - Position and record hook.
+   * @returns {Promise<SourceFileRead>} New messages and the next position.
+   */
+  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const mtime = statSync(path).mtimeMs;
+    if (path.endsWith(".json")) {
+      return Promise.resolve(this.resumeJson({ path, mtime, format: "json" }, options));
+    }
+    const file = { path, mtime, format: "jsonl" } as const;
+    return resumeLines(path, {
+      position: options?.position,
+      open: (state) => this.lines(file, { onRecord: options?.onRecord, state }),
+    });
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

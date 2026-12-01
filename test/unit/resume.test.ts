@@ -1,0 +1,345 @@
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { zstdCompressSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import type { Message, Source, SourceRecord } from "../../src/core/types.ts";
+import { ClaudeSource } from "../../src/sources/claude.ts";
+import { CodexSource } from "../../src/sources/codex.ts";
+import { GeminiSource } from "../../src/sources/gemini.ts";
+import { OpenClawSource } from "../../src/sources/openclaw.ts";
+import { PiSource } from "../../src/sources/pi.ts";
+
+let directory: string | undefined;
+afterEach(() => {
+  if (directory) rmSync(directory, { recursive: true, force: true });
+  directory = undefined;
+});
+
+/* A fresh temporary root. */
+function root(): string {
+  directory = mkdtempSync(join(tmpdir(), "sessions-resume-"));
+  return directory;
+}
+
+/* Every message a full read gives. */
+async function readAll(source: Readonly<Source>): Promise<Message[]> {
+  const messages: Message[] = [];
+  for await (const message of source.read()) messages.push(message);
+  return messages;
+}
+
+/* JSONL text of records. */
+function jsonl(records: readonly unknown[]): string {
+  return records.map((record) => `${JSON.stringify(record)}\n`).join("");
+}
+
+interface Fixture {
+  readonly name: string;
+  readonly source: (root: string) => Source;
+  readonly file: readonly string[];
+  /* Records whose messages lean on the ones before them: a header, a context, a mirror. */
+  readonly records: readonly unknown[];
+}
+
+const at = (second: number): string => `2026-03-10T10:00:${String(second).padStart(2, "0")}.000Z`;
+
+const fixtures: readonly Fixture[] = [
+  {
+    name: "claude",
+    source: (path) => new ClaudeSource(path),
+    file: ["project", "chat.jsonl"],
+    records: [
+      { type: "user", cwd: "/work", timestamp: at(1), message: { content: "fix it" } },
+      { type: "summary", summary: "nothing to show" },
+      {
+        type: "assistant",
+        timestamp: at(2),
+        message: { model: "claude", content: [{ type: "text", text: "done" }] },
+      },
+      { type: "user", timestamp: at(3), message: { content: "thanks" } },
+    ],
+  },
+  {
+    name: "codex",
+    source: (path) => new CodexSource(path),
+    file: ["rollout-2026-03-10T10-00-00-abc.jsonl"],
+    records: [
+      { type: "session_meta", payload: { id: "abc", cwd: "/work" } },
+      { type: "turn_context", payload: { model: "gpt" } },
+      { type: "event_msg", timestamp: at(1), payload: { type: "user_message", message: "go" } },
+      {
+        type: "response_item",
+        timestamp: at(1),
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "go" }] },
+      },
+      {
+        type: "response_item",
+        timestamp: at(2),
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "went" }],
+        },
+      },
+    ],
+  },
+  {
+    name: "pi",
+    source: (path) => new PiSource(path),
+    file: ["2026-03-10T10-00-00-000Z_file-stem.jsonl"],
+    records: [
+      { type: "session", id: "header-id", timestamp: at(0), cwd: "/work" },
+      { type: "message", timestamp: at(1), message: { role: "user", content: "hi" } },
+      {
+        type: "message",
+        timestamp: at(2),
+        message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
+      },
+    ],
+  },
+  {
+    name: "openclaw",
+    source: (path) => new OpenClawSource([path]),
+    file: ["chat.jsonl"],
+    records: [
+      { type: "session", timestamp: at(0), cwd: "/work" },
+      {
+        type: "message",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "[Discord Guild #general channel id:42 x] ana: hi" }],
+        },
+      },
+      {
+        type: "message",
+        timestamp: at(2),
+        message: { role: "assistant", content: [{ type: "text", text: "hey" }] },
+      },
+    ],
+  },
+];
+
+describe.each(fixtures)("$name resume", ({ source, file, records }) => {
+  /* Writes the fixture's records up to `count`, as the harness would have by then. */
+  function write(base: string, count: number): string {
+    const path = join(base, ...file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, jsonl(records.slice(0, count)));
+    return path;
+  }
+
+  it("hands out the same messages a full read does, one appended line at a time", async () => {
+    const base = root();
+    const path = write(base, 0);
+    const reader = source(base);
+    const resumed: Message[] = [];
+    let position: string | undefined;
+    for (const record of records) {
+      appendFileSync(path, jsonl([record]));
+      const read = await reader.resume?.(path, { position });
+      expect(read?.restarted).toBe(false);
+      resumed.push(...(read?.messages ?? []));
+      position = read?.position;
+    }
+
+    const full = await readAll(reader);
+    expect(full.length).toBeGreaterThan(1);
+    expect(resumed).toEqual(full);
+  });
+
+  it("leaves a cut last line for the next read", async () => {
+    const base = root();
+    const path = write(base, records.length - 1);
+    const last = JSON.stringify(records.at(-1));
+    appendFileSync(path, last.slice(0, 10));
+    const reader = source(base);
+
+    const first = await reader.resume?.(path);
+    appendFileSync(path, `${last.slice(10)}\n`);
+    const second = await reader.resume?.(path, { position: first?.position });
+
+    const full = await readAll(reader);
+    expect([...(first?.messages ?? []), ...(second?.messages ?? [])]).toEqual(full);
+    expect(second?.messages).toEqual(full.slice(-1));
+  });
+
+  it("returns nothing new from an unchanged file", async () => {
+    const base = root();
+    const path = write(base, records.length);
+    const reader = source(base);
+
+    const first = await reader.resume?.(path);
+    const again = await reader.resume?.(path, { position: first?.position });
+
+    expect(again).toEqual({ messages: [], position: first?.position, restarted: false });
+  });
+
+  it("starts over and says so when the file shrank", async () => {
+    const base = root();
+    const path = write(base, records.length);
+    const reader = source(base);
+    const first = await reader.resume?.(path);
+
+    write(base, 1);
+    const read = await reader.resume?.(path, { position: first?.position });
+
+    expect(read?.restarted).toBe(true);
+    expect(read?.messages).toEqual(await readAll(reader));
+  });
+
+  it("starts over when the bytes before the position changed", async () => {
+    const base = root();
+    const path = write(base, records.length);
+    const reader = source(base);
+    const first = await reader.resume?.(path);
+
+    const text = jsonl(records);
+    writeFileSync(path, `${text.slice(0, -2).replace(/"/u, ' "')}${text.slice(-2)}`);
+    const read = await reader.resume?.(path, { position: first?.position });
+
+    expect(read?.restarted).toBe(true);
+    expect(read?.messages).toEqual(await readAll(reader));
+  });
+
+  it("starts over from a position it never gave", async () => {
+    const base = root();
+    const path = write(base, records.length);
+    const reader = source(base);
+
+    const read = await reader.resume?.(path, { position: "not a position" });
+
+    expect(read?.restarted).toBe(true);
+    expect(read?.messages).toEqual(await readAll(reader));
+  });
+});
+
+describe("claude resume", () => {
+  it("carries lines and the guard across read chunks", async () => {
+    const base = root();
+    const path = join(base, "project", "long.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    const turn = (text: string): unknown => ({
+      type: "user",
+      timestamp: at(1),
+      message: { content: text },
+    });
+    const texts = ["a".repeat(200_000), "short", "b".repeat(70_000), "c".repeat(63), "end"];
+    writeFileSync(path, "");
+    const reader = new ClaudeSource(base);
+    const resumed: Message[] = [];
+    let position: string | undefined;
+    for (const text of texts) {
+      const line = JSON.stringify(turn(text));
+      appendFileSync(path, line.slice(0, 100_000));
+      const cut = await reader.resume(path, { position });
+      appendFileSync(path, `${line.slice(100_000)}\n`);
+      const read = await reader.resume(path, { position: cut.position });
+      expect([cut.restarted, read.restarted]).toEqual([false, false]);
+      resumed.push(...cut.messages, ...read.messages);
+      position = read.position;
+    }
+
+    expect(resumed.map((message) => message.blocks[0]?.text)).toEqual(texts);
+  });
+});
+
+describe("codex resume", () => {
+  it("skips what a zstd rollout already handed out, though it decodes from the top", async () => {
+    const base = root();
+    const [first, ...rest] = fixtures[1]?.records ?? [];
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl.zst");
+    writeFileSync(path, zstdCompressSync(jsonl([first])));
+    const reader = new CodexSource(base);
+
+    const before = await reader.resume(path);
+    writeFileSync(path, zstdCompressSync(jsonl([first, ...rest])));
+    const after = await reader.resume(path, { position: before.position });
+
+    expect(before.messages).toEqual([]);
+    expect(after.restarted).toBe(false);
+    expect(after.messages).toEqual(await readAll(reader));
+  });
+
+  it("hands the hook only the records past the position", async () => {
+    const base = root();
+    const records = fixtures[1]?.records ?? [];
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
+    writeFileSync(path, jsonl(records.slice(0, 2)));
+    const reader = new CodexSource(base);
+    const first = await reader.resume(path);
+
+    appendFileSync(path, jsonl(records.slice(2)));
+    const seen: SourceRecord[] = [];
+    await reader.resume(path, {
+      position: first.position,
+      onRecord: (record) => seen.push(record),
+    });
+
+    expect(seen.map((record) => record.raw)).toEqual(records.slice(2));
+  });
+
+  it("counts the items of a legacy JSON rollout, which Codex rewrites whole", async () => {
+    const base = root();
+    const path = join(base, "legacy.json");
+    const item = (text: string): unknown => ({
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text }],
+    });
+    writeFileSync(path, JSON.stringify({ session: { id: "old" }, items: [item("one")] }));
+    const reader = new CodexSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(
+      path,
+      JSON.stringify({ session: { id: "old" }, items: [item("one"), item("two")] }),
+    );
+    const second = await reader.resume(path, { position: first.position });
+
+    expect(first.messages.map((message) => message.blocks[0]?.text)).toEqual(["one"]);
+    expect(second.messages.map((message) => message.blocks[0]?.text)).toEqual(["two"]);
+    expect(second.restarted).toBe(false);
+  });
+});
+
+describe("gemini resume", () => {
+  it("counts the entries of a chat file, which Gemini rewrites whole", async () => {
+    const base = root();
+    const project = join(base, "project");
+    const path = join(project, "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(join(project, ".project_root"), "/work");
+    const user = { type: "user", timestamp: at(1), content: "hi" };
+    const reply = { type: "gemini", timestamp: at(2), content: "hello" };
+    writeFileSync(path, JSON.stringify({ messages: [user] }));
+    const reader = new GeminiSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, JSON.stringify({ messages: [user, reply] }));
+    const second = await reader.resume(path, { position: first.position });
+
+    expect([...first.messages, ...second.messages]).toEqual(await readAll(reader));
+    expect(second.messages).toHaveLength(1);
+
+    writeFileSync(path, JSON.stringify({ messages: [reply] }));
+    const third = await reader.resume(path, { position: second.position });
+    expect(third.restarted).toBe(true);
+  });
+
+  it("starts over when a rewrite keeps the count but not the entries", async () => {
+    const base = root();
+    const path = join(base, "project", "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const user = { type: "user", timestamp: at(1), content: "hi" };
+    writeFileSync(path, JSON.stringify({ messages: [user, { type: "gemini", content: "a" }] }));
+    const reader = new GeminiSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, JSON.stringify({ messages: [user, { type: "gemini", content: "b" }] }));
+    const second = await reader.resume(path, { position: first.position });
+
+    expect(second.restarted).toBe(true);
+    expect(second.messages.map((message) => message.blocks[0]?.text)).toEqual(["hi", "b"]);
+  });
+});

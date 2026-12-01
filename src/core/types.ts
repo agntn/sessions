@@ -105,6 +105,23 @@ export interface SourceFile {
   readonly mtime: number;
 }
 
+/** How {@link Source.resume} reads one session file. */
+export interface SourceResumeOptions {
+  /** The `position` an earlier read of this file returned; omit it to read from the top. */
+  readonly position?: string;
+  /** As {@link SourceReadOptions.onRecord}, for the records past the position. Claude and Codex. */
+  readonly onRecord?: (record: SourceRecord) => void;
+}
+
+/** What a session file gained since a position. */
+export interface SourceFileRead {
+  readonly messages: Message[];
+  /** Opaque. Hand it back to the next read of this file and keep nothing else. */
+  readonly position: string;
+  /** The file no longer matched the position, so this read went back to the top. */
+  readonly restarted: boolean;
+}
+
 /** Inclusive epoch millisecond bounds for session activity or message timestamps. */
 export interface SessionTimeRange {
   readonly since?: number;
@@ -132,6 +149,8 @@ export interface Source {
   read(options?: SourceReadOptions): AsyncGenerator<Message>;
   /** Only where one file holds one session, so databases, Grok and Vibe have none. */
   files?(): Promise<SourceFile[]>;
+  /** Picks a file from `files()` up where its last read stopped. A cut last line waits. */
+  resume?(path: string, options?: SourceResumeOptions): Promise<SourceFileRead>;
   /** A native projection that applies every field of `filter` before `offset` and `limit`. */
   summaryWindow?(
     offset: number,
