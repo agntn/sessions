@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -176,6 +184,28 @@ describe("public harness registry", () => {
       expect(await texts(createSource(name, { paths: [customPath, inner] }))).toEqual(["once"]);
     },
   );
+
+  it("keeps a nested path that is a directory symlink", async () => {
+    customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+    const elsewhere = join(customPath, "elsewhere");
+    const parent = join(customPath, "parent");
+    mkdirSync(elsewhere);
+    mkdirSync(parent);
+    writeFileSync(join(elsewhere, "linked.jsonl"), claudeUser("linked", 0));
+    const child = join(parent, "child");
+    symlinkSync(elsewhere, child);
+    expect(await texts(createSource("claude", { paths: [parent, child] }))).toEqual(["linked"]);
+  });
+
+  it("reads one directory listed under two names once", async () => {
+    customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+    const real = join(customPath, "real");
+    mkdirSync(real);
+    writeFileSync(join(real, "once.jsonl"), claudeUser("once", 0));
+    const alias = join(customPath, "alias");
+    symlinkSync(real, alias);
+    expect(await texts(createSource("claude", { paths: [real, alias] }))).toEqual(["once"]);
+  });
 
   it("keeps an openclaw directory nested in another listed one", async () => {
     customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));

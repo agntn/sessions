@@ -1,7 +1,7 @@
 import type { Source } from "../core/types.ts";
 import type { SessionReader } from "../core/session.ts";
 import { createSessionReader } from "../core/session.ts";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { SourceData } from "../core/errors.ts";
 import { SourcePathError, UnknownSourceError } from "../core/errors.ts";
@@ -70,7 +70,7 @@ const recursiveSources = new Set(["claude", "codex", "omp", "pi"]);
  * @returns {string[]} The paths to read, first occurrence kept.
  */
 function distinctPaths(name: string, paths: readonly string[]): string[] {
-  const resolved = paths.map((path) => ({ path, full: resolve(path) }));
+  const resolved = paths.map((path) => ({ path, full: realPath(path) }));
   const unique = resolved.filter(
     (entry, index) => resolved.findIndex((other) => other.full === entry.full) === index,
   );
@@ -78,6 +78,19 @@ function distinctPaths(name: string, paths: readonly string[]): string[] {
   return unique
     .filter((entry) => !unique.some((other) => inside(entry.full, other.full)))
     .map((entry) => entry.path);
+}
+
+/**
+ * The path with every symlink followed, since a walk skips linked directories below its root.
+ * @param path - Caller's path.
+ * @returns {string} Its real location, or the resolved text when it doesn't exist yet.
+ */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 /**
