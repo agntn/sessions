@@ -264,11 +264,12 @@ function itemsGuard(items: readonly unknown[], offset: number): string {
 
 /**
  * Where a file read whole picks up: past the items an unchanged position covered.
- * @param items - Native items in file order.
+ * @param items - Native items in file order, or none when the file didn't parse this time.
  * @param position - Position from the previous read of this file.
  * @returns {ItemsResume} First new item and the next position.
  */
-export function resumeItems(items: readonly unknown[], position?: string): ItemsResume {
+export function resumeItems(items: readonly unknown[] | undefined, position?: string): ItemsResume {
+  if (!items) return { start: 0, restarted: false, position: position ?? encodePosition(START) };
   const next = encodePosition({ offset: items.length, guard: itemsGuard(items, items.length) });
   const decoded = decodePosition(position);
   if (!decoded) return { start: 0, restarted: Boolean(position), position: next };

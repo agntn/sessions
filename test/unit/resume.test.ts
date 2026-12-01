@@ -300,6 +300,10 @@ describe("codex resume", () => {
     expect(first.messages.map((message) => message.blocks[0]?.text)).toEqual(["one"]);
     expect(second.messages.map((message) => message.blocks[0]?.text)).toEqual(["two"]);
     expect(second.restarted).toBe(false);
+
+    writeFileSync(path, '{"session": {"id": "old"}, "items": [');
+    const torn = await reader.resume(path, { position: second.position });
+    expect(torn).toEqual({ messages: [], position: second.position, restarted: false });
   });
 });
 
@@ -325,6 +329,26 @@ describe("gemini resume", () => {
     writeFileSync(path, JSON.stringify({ messages: [reply] }));
     const third = await reader.resume(path, { position: second.position });
     expect(third.restarted).toBe(true);
+  });
+
+  it("keeps the position through a file caught mid-rewrite", async () => {
+    const base = root();
+    const path = join(base, "project", "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const user = { type: "user", timestamp: at(1), content: "hi" };
+    const reply = { type: "gemini", timestamp: at(2), content: "hello" };
+    writeFileSync(path, JSON.stringify({ messages: [user] }));
+    const reader = new GeminiSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, '{"messages": [');
+    const torn = await reader.resume(path, { position: first.position });
+    writeFileSync(path, JSON.stringify({ messages: [user, reply] }));
+    const after = await reader.resume(path, { position: torn.position });
+
+    expect(torn).toEqual({ messages: [], position: first.position, restarted: false });
+    expect(after.restarted).toBe(false);
+    expect(after.messages.map((message) => message.blocks[0]?.text)).toEqual(["hello"]);
   });
 
   it("starts over when a rewrite edits an entry before the last one", async () => {

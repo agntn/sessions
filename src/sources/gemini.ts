@@ -123,16 +123,16 @@ function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
 }
 
 /**
- * The entries of a chat file; one that won't parse has none.
+ * The entries of a chat file, or nothing when it won't parse, say mid-rewrite.
  * @param path - Chat file.
- * @returns {unknown[]} Its `messages`.
+ * @returns {unknown[] | undefined} Its `messages`.
  */
-function chatEntries(path: string): unknown[] {
+function chatEntries(path: string): unknown[] | undefined {
   try {
     const data = parseJson(readFileSync(path, "utf-8"));
-    return isRecord(data) && Array.isArray(data.messages) ? data.messages : [];
+    return isRecord(data) && Array.isArray(data.messages) ? data.messages : undefined;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -188,7 +188,7 @@ export class GeminiSource implements Source {
     };
   }
 
-  private *readFile(file: ChatFile, entries = chatEntries(file.path)): Generator<Message> {
+  private *readFile(file: ChatFile, entries = chatEntries(file.path) ?? []): Generator<Message> {
     const sessionId = sessionIdFromPath(file.path);
     for (const entry of entries) {
       if (!isRecord(entry)) continue;
@@ -207,7 +207,7 @@ export class GeminiSource implements Source {
     const entries = chatEntries(path);
     const { start, position, restarted } = resumeItems(entries, options?.position);
     const file = { path, mtime: statSync(path).mtimeMs, ...projectRoot(dirname(dirname(path))) };
-    const messages = [...this.readFile(file, entries.slice(start))];
+    const messages = [...this.readFile(file, entries?.slice(start) ?? [])];
     return Promise.resolve({ messages, position, restarted });
   }
 

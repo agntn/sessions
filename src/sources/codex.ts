@@ -678,7 +678,7 @@ export class CodexSource implements Source {
     options?: Readonly<SourceResumeOptions>,
   ): SourceFileRead {
     const rollout = legacyRollout(file);
-    const resumed = resumeItems(rollout?.items ?? [], options?.position);
+    const resumed = resumeItems(rollout?.items, options?.position);
     const { start, position, restarted } = resumed;
     const messages = rollout
       ? [...this.jsonMessages(file, { rollout, onRecord: options?.onRecord, start })]
