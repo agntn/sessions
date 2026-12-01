@@ -195,13 +195,18 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     expect(loadedBundle(loaded, copy)).toBe(false);
   });
 
-  it("names the missing MCP server package instead of crashing on the import", async () => {
+  it.each([
+    { layout: "the npm package", extra: [] },
+    { layout: "a checkout that serves src/", extra: ["src"] },
+  ])("names the missing MCP server package in $layout", async ({ extra }) => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       readonly files: readonly string[];
     };
-    const copy = copyOf(tmpdir(), [...manifest.files, "package.json"]);
-    mkdirSync(join(copy, "node_modules/@agntn"), { recursive: true });
-    symlinkSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"));
+    const copy = copyOf(tmpdir(), [...manifest.files, ...extra, "package.json"]);
+    cpSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"), {
+      recursive: true,
+      dereference: true,
+    });
     const run = execute(process.execPath, [join(copy, "dist/cli.mjs"), "mcp"], { cwd: copy });
     run.child.stdin?.end();
     const failure = await run.then(
