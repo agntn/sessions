@@ -7,8 +7,10 @@ import type {
   Message,
   Participant,
   Source,
+  SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
+import { listedFiles } from "./files.ts";
 import { isRecord, parseJson, scalarText } from "./parsing.ts";
 
 interface ChatFile {
@@ -177,6 +179,11 @@ export class GeminiSource implements Source {
       const message = this.messageFromEntry(entry, sessionId, file);
       if (message) yield message;
     }
+  }
+
+  files(): Promise<SourceFile[]> {
+    const paths = [...walkChatFiles(this.geminiDir)].map((file) => file.path);
+    return Promise.resolve(listedFiles(paths, sessionIdFromPath));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

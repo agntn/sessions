@@ -7,8 +7,10 @@ import type {
   Message,
   Participant,
   Source,
+  SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
+import { listedFiles } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 const RE_DISCORD_DM = /^\[Discord (\S+) user id:(\d+)/;
@@ -296,6 +298,10 @@ export class OpenClawSource implements Source {
       const { message } = normalized;
       yield cwd ? { ...message, context: { ...message.context, cwd } } : message;
     }
+  }
+
+  files(): Promise<SourceFile[]> {
+    return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDirs)], sessionIdFromPath));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

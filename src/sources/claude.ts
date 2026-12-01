@@ -9,9 +9,11 @@ import type {
   Message,
   Participant,
   Source,
+  SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
+import { listedFiles } from "./files.ts";
 import {
   isRecord,
   jsonlLines,
@@ -336,6 +338,10 @@ export class ClaudeSource implements Source {
         continue;
       }
     }
+  }
+
+  files(): Promise<SourceFile[]> {
+    return Promise.resolve(listedFiles([...walkJsonl(this.projectsDir)], sessionIdFromPath));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

@@ -83,6 +83,15 @@ export interface SourceSessionSummary {
   readonly cwd?: string;
 }
 
+/** One native session file, listed without reading what it holds. */
+export interface SourceFile {
+  readonly path: string;
+  /** The session `read()` gives its messages, so `read({ sessionId })` opens it. */
+  readonly sessionId: string;
+  readonly size: number;
+  readonly mtime: number;
+}
+
 /** Inclusive epoch millisecond bounds for session activity or message timestamps. */
 export interface SessionTimeRange {
   readonly since?: number;
@@ -108,6 +117,8 @@ export interface Source {
   readonly name: string;
   available(): boolean;
   read(options?: SourceReadOptions): AsyncGenerator<Message>;
+  /** Only where one file holds one session, so databases, Grok and Vibe have none. */
+  files?(): Promise<SourceFile[]>;
   /** A native projection that applies every field of `filter` before `offset` and `limit`. */
   summaryWindow?(
     offset: number,

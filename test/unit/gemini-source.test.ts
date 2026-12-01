@@ -1,5 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from "vite-plus/test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GeminiSource } from "../../src/sources/gemini.ts";
@@ -338,5 +346,23 @@ describe("GeminiSource", () => {
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].timestamp).toBe(mtimeMs);
+  });
+});
+
+describe("GeminiSource files", () => {
+  it("lists chat files with the session read() gives them", async () => {
+    writeChat("project-1", "chat-001.json", { messages: [] });
+    writeChat("project-2", "chat-002.json", { messages: [] });
+    const first = join(tempDir, "project-1", "chats", "chat-001.json");
+    const second = join(tempDir, "project-2", "chats", "chat-002.json");
+    utimesSync(first, 1_700_000_100, 1_700_000_100);
+    utimesSync(second, 1_700_000_000, 1_700_000_000);
+
+    const size = JSON.stringify({ messages: [] }).length;
+
+    expect(await new GeminiSource(tempDir).files()).toEqual([
+      { path: second, sessionId: "chat-002", size, mtime: 1_700_000_000_000 },
+      { path: first, sessionId: "chat-001", size, mtime: 1_700_000_100_000 },
+    ]);
   });
 });

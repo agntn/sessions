@@ -8,6 +8,7 @@ export type {
   Message,
   Model,
   Source,
+  SourceFile,
   SourceReadOptions,
   SessionListFilter,
   SourceSessionSummary,
