@@ -16,7 +16,11 @@ import { OpenClawSource } from "./openclaw.ts";
 import { OpenCodeSource } from "./opencode.ts";
 import { PiSource } from "./pi.ts";
 import { VibeSource } from "./vibe.ts";
-/** Optional native data location for a harness reader. */
+import { mergedSource } from "./merged.ts";
+/**
+ * Optional native data locations for a harness reader. `paths` reads every entry and wins over
+ * `path`: a directory each for file sources, a database file each for database sources.
+ */
 export interface SourceOptions {
   readonly path?: string;
   readonly paths?: string[];
@@ -30,7 +34,7 @@ type AdapterFactory = (options?: SourceOptionsInput) => Source;
 
 const adapters: Record<string, AdapterFactory> = {
   claude: (options) => new ClaudeSource(options?.path),
-  codex: (options) => new CodexSource(options?.path),
+  codex: (options) => new CodexSource(options?.paths?.length ? options.paths : options?.path),
   gemini: (options) => new GeminiSource(options?.path),
   grok: (options) => new GrokSource(options?.path),
   hermes: (options) => new HermesSource(options?.path),
@@ -38,7 +42,9 @@ const adapters: Record<string, AdapterFactory> = {
   omp: (options) => new OmpSource(options?.path),
   openbot: (options) => new OpenBotSource(options?.path),
   openclaw: (options) =>
-    new OpenClawSource(options?.paths ?? (options?.path ? [options.path] : undefined)),
+    new OpenClawSource(
+      options?.paths?.length ? options.paths : options?.path ? [options.path] : undefined,
+    ),
   opencode: (options) => new OpenCodeSource(options?.path),
   pi: (options) => new PiSource(options?.path),
   vibe: (options) => new VibeSource(options?.path),
@@ -47,11 +53,27 @@ const adapters: Record<string, AdapterFactory> = {
 /** Sources whose path is one database file; the rest read a directory of session files. */
 const databaseSources = new Set(["hermes", "mastra", "openbot", "opencode"]);
 
-function overridePaths(
-  name: string,
-  options?: SourceOptionsInput,
-): readonly (string | undefined)[] {
-  return name === "openclaw" && options?.paths ? options.paths : [options?.path];
+function overridePaths(options?: SourceOptionsInput): readonly (string | undefined)[] {
+  return options?.paths?.length ? options.paths : [options?.path];
+}
+
+/** Adapters that walk a list of directories themselves, so their files sort as one archive. */
+const multiDirectorySources = new Set(["codex", "openclaw"]);
+
+/**
+ * Codex and OpenClaw walk every directory themselves; any other adapter gets one per location.
+ *
+ * @param name - Registered harness source name.
+ * @param factory - Its adapter factory.
+ * @param options - Optional native data location overrides.
+ * @returns {Source} One adapter, or a merged one for several locations.
+ */
+function sourceFor(name: string, factory: AdapterFactory, options?: SourceOptionsInput): Source {
+  const paths = options?.paths?.length ? [...new Set(options.paths)] : undefined;
+  if (!paths) return factory(options);
+  if (multiDirectorySources.has(name)) return factory({ paths });
+  if (paths.length === 1) return factory({ path: paths[0] });
+  return mergedSource(paths.map((path) => factory({ path })));
 }
 
 function holds(path: string, expected: SourceData): boolean {
@@ -73,7 +95,7 @@ function holds(path: string, expected: SourceData): boolean {
  */
 function assertPathKind(name: string, options?: SourceOptionsInput): void {
   const expected: SourceData = databaseSources.has(name) ? "database file" : "directory";
-  for (const path of overridePaths(name, options)) {
+  for (const path of overridePaths(options)) {
     if (path && !holds(path, expected)) throw new SourcePathError(name, path, expected);
   }
 }
@@ -101,7 +123,7 @@ export function createSource(name: string, options?: SourceOptionsInput): Source
   const factory = adapters[name];
   if (!factory) throw new UnknownSourceError(name);
   assertPathKind(name, options);
-  return factory(options);
+  return sourceFor(name, factory, options);
 }
 
 /**
