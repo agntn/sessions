@@ -77,6 +77,30 @@ describe("PiSource", () => {
     expect(texts).toEqual(["one two three", "after"]);
   });
 
+  it("reads a user message whose content is a plain string", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const entries = [
+      { type: "session", version: 3, id: "session-pi", timestamp: "2026-09-04T10:00:00.000Z" },
+      ...["Same request.", [{ type: "text", text: "Same request." }], ""].map((content) => ({
+        type: "message",
+        timestamp: "2026-09-04T10:00:01.000Z",
+        message: { role: "user", content },
+      })),
+    ];
+    writeFileSync(
+      join(directory, "2026-09-04T10-00-00-000Z_session-pi.jsonl"),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+
+    const messages: Message[] = [];
+    for await (const message of new PiSource(directory).read()) messages.push(message);
+
+    expect(messages.map((message) => [message.role, message.blocks])).toEqual([
+      ["user", [{ type: "text", text: "Same request." }]],
+      ["user", [{ type: "text", text: "Same request." }]],
+    ]);
+  });
+
   it.each([
     {
       status: { isError: true },
