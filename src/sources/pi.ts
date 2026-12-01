@@ -157,6 +157,19 @@ function settledSessionId(
   return entry.type === "message" ? current : undefined;
 }
 
+/**
+ * Reads extension messages too; the header peek still skips them.
+ * @param entry - Transcript entry.
+ * @param current - Id settled so far.
+ * @returns {string | undefined} Its id, or nothing to skip it.
+ */
+function readSessionId(
+  entry: Readonly<Record<string, unknown>>,
+  current: string,
+): string | undefined {
+  return entry.type === "custom_message" ? current : settledSessionId(entry, current);
+}
+
 function settledHeader(
   entry: Readonly<Record<string, unknown>>,
   stem: string,
@@ -271,14 +284,44 @@ export class PiSource implements Source {
     return existsSync(this.sessionsDir);
   }
 
-  private messageFromEntry(
+  /**
+   * A user turn the extension wrote, if the terminal showed it.
+   * @param entry - A `custom_message` entry.
+   * @param transcript - What the transcript shares.
+   * @returns {Message | undefined} The turn, or nothing for hidden context.
+   */
+  private extensionMessage(
     entry: Readonly<Record<string, unknown>>,
     transcript: Readonly<Transcript>,
   ): Message | undefined {
-    if (!isRecord(entry.message)) return undefined;
-    const role = nativeRole(entry.message.role);
+    if (!entry.display) return undefined;
+    const message = this.messageFromEntry(
+      entry,
+      { role: "user", content: entry.content },
+      transcript,
+    );
+    const name = scalarText(entry.customType) || "extension";
+    return message && { ...message, author: { platform: "extension", name, isBot: true } };
+  }
+
+  private nativeMessage(
+    entry: Readonly<Record<string, unknown>>,
+    transcript: Readonly<Transcript>,
+  ): Message | undefined {
+    if (entry.type === "custom_message") return this.extensionMessage(entry, transcript);
+    return isRecord(entry.message)
+      ? this.messageFromEntry(entry, entry.message, transcript)
+      : undefined;
+  }
+
+  private messageFromEntry(
+    entry: Readonly<Record<string, unknown>>,
+    native: Readonly<Record<string, unknown>>,
+    transcript: Readonly<Transcript>,
+  ): Message | undefined {
+    const role = nativeRole(native.role);
     if (!role) return undefined;
-    const blocks = messageBlocks(role, entry.message);
+    const blocks = messageBlocks(role, native);
     if (blocks.length === 0) return undefined;
 
     const timestampText = scalarText(entry.timestamp);
@@ -294,7 +337,7 @@ export class PiSource implements Source {
       blocks,
       channel: { platform: "cli", name: this.name },
       author: role === "user" ? this.user : { platform: "cli", name: this.name, isBot: true },
-      ...modelOf(role, { id: entry.message.model, provider: entry.message.provider }),
+      ...modelOf(role, { id: native.model, provider: native.provider }),
       ...(transcript.cwd ? { context: { cwd: transcript.cwd } } : {}),
     };
   }
@@ -313,7 +356,7 @@ export class PiSource implements Source {
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
       const entry = parseJsonRecord(line);
       if (!entry) continue;
-      const settled = settledSessionId(entry, sessionId);
+      const settled = readSessionId(entry, sessionId);
       if (settled === undefined) continue;
       sessionId = settled;
       if (foreignSession(sessionId, wanted)) return;
@@ -321,7 +364,7 @@ export class PiSource implements Source {
         cwd = scalarText(entry.cwd) || cwd;
         continue;
       }
-      const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
+      const message = this.nativeMessage(entry, { sessionId, mtime: file.mtime, cwd });
       if (message) yield message;
     }
   }

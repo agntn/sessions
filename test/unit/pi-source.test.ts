@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { Message } from "../../src/core/types.ts";
 import { OmpSource } from "../../src/sources/omp.ts";
 import { PiSource } from "../../src/sources/pi.ts";
+import { listSourceSessions } from "../../src/tool-reader.ts";
 
 let directory: string | undefined;
 afterEach(() => {
@@ -98,6 +99,125 @@ describe("PiSource", () => {
     expect(messages.map((message) => [message.role, message.blocks])).toEqual([
       ["user", [{ type: "text", text: "Same request." }]],
       ["user", [{ type: "text", text: "Same request." }]],
+    ]);
+  });
+
+  it("reads a visible extension message between turns, signed by the extension", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const entries = [
+      { type: "session", version: 3, id: "sample", timestamp: "2026-01-03T10:00:00Z" },
+      {
+        type: "message",
+        timestamp: "2026-01-03T10:00:01Z",
+        message: { role: "user", content: [{ type: "text", text: "before" }] },
+      },
+      {
+        type: "custom_message",
+        timestamp: "2026-01-03T10:00:02Z",
+        customType: "review",
+        display: true,
+        content: "Please revise.",
+      },
+      {
+        type: "custom_message",
+        timestamp: "2026-01-03T10:00:03Z",
+        customType: "notes",
+        display: true,
+        content: [{ type: "text", text: "Blocks too." }],
+      },
+      {
+        type: "custom_message",
+        timestamp: "2026-01-03T10:00:04Z",
+        customType: "memory",
+        display: false,
+        content: "Hidden context.",
+      },
+      { type: "custom", timestamp: "2026-01-03T10:00:05Z", customType: "state", data: { n: 1 } },
+      {
+        type: "message",
+        timestamp: "2026-01-03T10:00:06Z",
+        message: { role: "assistant", content: [{ type: "text", text: "after" }] },
+      },
+    ];
+    writeFileSync(
+      join(directory, "2026-01-03T10-00-00-000Z_sample.jsonl"),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+
+    const messages: Message[] = [];
+    for await (const message of new PiSource(directory).read()) messages.push(message);
+
+    expect(
+      messages.map((message) => [message.role, message.blocks[0]?.text, message.author?.name]),
+    ).toEqual([
+      ["user", "before", expect.any(String)],
+      ["user", "Please revise.", "review"],
+      ["user", "Blocks too.", "notes"],
+      ["assistant", "after", "pi"],
+    ]);
+    expect(messages[1]).toMatchObject({
+      sessionId: "sample",
+      timestamp: Date.parse("2026-01-03T10:00:02Z"),
+      author: { platform: "extension", name: "review", isBot: true },
+    });
+  });
+
+  it("settles the header past an extension message written before it", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const project = join(directory, "--project--");
+    mkdirSync(project);
+    const entries = [
+      { type: "custom_message", customType: "goal-event", display: true, content: "Goal active" },
+      { type: "session", version: 3, id: "header-id", cwd: "/work/app" },
+      {
+        type: "message",
+        timestamp: "2026-01-03T10:00:02Z",
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
+    ];
+    writeFileSync(
+      join(project, "2026-01-03T10-00-00-000Z_file-id.jsonl"),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+    const source = new PiSource(directory);
+
+    const [file] = await source.files();
+    const messages: Message[] = [];
+    for await (const message of source.read({ cwd: "/work/app" })) messages.push(message);
+
+    expect(file?.sessionId).toBe("header-id");
+    expect(messages.at(-1)).toMatchObject({
+      sessionId: "header-id",
+      context: { cwd: "/work/app" },
+    });
+  });
+
+  it("names a session by its user's words, not an extension banner ahead of them", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const entries = [
+      { type: "session", version: 3, id: "goal", timestamp: "2026-01-03T10:00:00Z" },
+      {
+        type: "custom_message",
+        timestamp: "2026-01-03T10:00:01Z",
+        customType: "goal-event",
+        display: true,
+        content: "Goal active",
+      },
+      {
+        type: "message",
+        timestamp: "2026-01-03T10:00:02Z",
+        message: { role: "user", content: [{ type: "text", text: "fix the retry test" }] },
+      },
+    ];
+    writeFileSync(
+      join(directory, "2026-01-03T10-00-00-000Z_goal.jsonl"),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+
+    const { sessions } = await listSourceSessions(new PiSource(directory), 0, 10);
+
+    expect(sessions.map((session) => [session.messageCount, session.snippet])).toEqual([
+      [2, "fix the retry test"],
     ]);
   });
 
