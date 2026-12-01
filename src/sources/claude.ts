@@ -279,6 +279,11 @@ function nativeRole(type: unknown): Message["role"] | undefined {
   return undefined;
 }
 
+function defaultProjectsDir(): string {
+  const override = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return join(override || join(home(), ".claude"), "projects");
+}
+
 export class ClaudeSource implements Source {
   name = "claude";
   private projectsDir: string;
@@ -286,7 +291,7 @@ export class ClaudeSource implements Source {
   private user: Participant;
 
   constructor(projectsDir?: string) {
-    this.projectsDir = projectsDir ?? join(home(), ".claude/projects");
+    this.projectsDir = projectsDir ?? defaultProjectsDir();
     this.user = { platform: "cli", name: osUser() };
   }
 

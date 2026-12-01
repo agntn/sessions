@@ -644,6 +644,7 @@ describe("CodexSource archived sessions", () => {
 
   beforeEach(() => {
     vi.stubEnv("HOME", tempDir);
+    vi.stubEnv("CODEX_HOME", "");
     rollout(
       ".codex/sessions/2026/03/10/rollout-2026-03-10T10-00-00-live.jsonl",
       "live",
@@ -717,6 +718,40 @@ describe("CodexSource archived sessions", () => {
     const msgs = await collect(new CodexSource(join(tempDir, ".codex/sessions")));
 
     expect(msgs.map((m) => m.sessionId)).toEqual(["live"]);
+  });
+
+  it("reads $CODEX_HOME/sessions and its archive when no path is passed", async () => {
+    vi.stubEnv("CODEX_HOME", join(tempDir, "work"));
+    rollout(
+      "work/sessions/2026/03/12/rollout-2026-03-12T10-00-00-moved.jsonl",
+      "moved",
+      "2026-03-12T10:00:00Z",
+    );
+    rollout(
+      "work/archived_sessions/rollout-2026-03-11T10-00-00-old.jsonl",
+      "old",
+      "2026-03-11T10:00:00Z",
+    );
+
+    const msgs = await collect(new CodexSource());
+
+    expect(msgs.map((m) => m.sessionId)).toEqual(["old", "moved"]);
+  });
+
+  it("lets a path override win over $CODEX_HOME", async () => {
+    vi.stubEnv("CODEX_HOME", join(tempDir, "work"));
+
+    const msgs = await collect(new CodexSource(join(tempDir, ".codex/sessions")));
+
+    expect(msgs.map((m) => m.sessionId)).toEqual(["live"]);
+  });
+
+  it("falls back to ~/.codex when $CODEX_HOME is blank", async () => {
+    vi.stubEnv("CODEX_HOME", "  ");
+
+    const msgs = await collect(new CodexSource());
+
+    expect(msgs.map((m) => m.sessionId)).toEqual(["shelved", "live"]);
   });
 });
 
