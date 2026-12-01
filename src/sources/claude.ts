@@ -14,19 +14,14 @@ import type {
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles } from "./files.ts";
-import {
-  isRecord,
-  jsonlLines,
-  modelOf,
-  parseJson,
-  parseJsonRecord,
-  scalarText,
-} from "./parsing.ts";
+import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 interface SessionFile {
   readonly path: string;
   readonly mtime: number;
 }
+
+type RecordHook = SourceReadOptions["onRecord"];
 
 /** What a message takes from its transcript. `cwd` sits on each entry. */
 interface Transcript {
@@ -323,20 +318,22 @@ export class ClaudeSource implements Source {
     };
   }
 
-  private async *readFile(file: SessionFile): AsyncGenerator<Message> {
+  private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
     const sessionId = sessionIdFromPath(file.path);
-    const lines = jsonlLines(file.path);
     let cwd: string | undefined;
-    for await (const line of lines) {
-      try {
-        const entry = parseJson(line);
-        if (!isRecord(entry)) continue;
-        cwd = scalarText(entry.cwd) || cwd;
-        const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
-        if (message) yield message;
-      } catch {
-        continue;
-      }
+    for await (const line of jsonlLines(file.path)) {
+      const entry = parseJsonRecord(line);
+      if (!entry) continue;
+      cwd = scalarText(entry.cwd) || cwd;
+      const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
+      onRecord?.({
+        source: this.name,
+        sessionId,
+        file: file.path,
+        raw: entry,
+        ...(message && { message }),
+      });
+      if (message) yield message;
     }
   }
 
@@ -352,6 +349,6 @@ export class ClaudeSource implements Source {
     files.sort((left, right) => left.mtime - right.mtime);
     const active = activeFiles(files, (file) => sessionIdFromPath(file.path), options?.activeSince);
     const chosen = options?.cwd ? await filesInDirectory(active, options.cwd) : active;
-    for (const file of chosen) yield* this.readFile(file);
+    for (const file of chosen) yield* this.readFile(file, options?.onRecord);
   }
 }
