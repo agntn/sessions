@@ -233,8 +233,8 @@ describe("claude resume", () => {
   });
 
   it("rejects instead of throwing when the file is gone", async () => {
-    const reader = new ClaudeSource(root());
-    const read = reader.resume(join(root(), "gone.jsonl"));
+    const base = root();
+    const read = new ClaudeSource(base).resume(join(base, "gone.jsonl"));
     await expect(read).rejects.toThrow(/ENOENT/u);
   });
 

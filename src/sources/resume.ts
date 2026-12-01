@@ -234,14 +234,14 @@ export async function resumeLines(
   options: {
     readonly position?: string;
     readonly onRecord?: (record: SourceRecord) => void;
-    readonly open: (state: unknown, onRecord: (record: SourceRecord) => void) => LineState;
+    readonly open: (state: unknown, onRecord?: (record: SourceRecord) => void) => LineState;
   },
 ): Promise<SourceFileRead> {
   const position = decodePosition(options.position);
   const held: SourceRecord[] = [];
   const resumed = await readLines(path, {
     position: position ?? START,
-    state: options.open(position?.state, (record) => held.push(record)),
+    state: options.open(position?.state, options.onRecord && ((record) => held.push(record))),
   });
   if (resumed.held) {
     if (options.onRecord) held.forEach(options.onRecord);
@@ -249,7 +249,7 @@ export async function resumeLines(
   }
   const fresh = await readLines(path, {
     position: START,
-    state: options.open(undefined, options.onRecord ?? (() => {})),
+    state: options.open(undefined, options.onRecord),
   });
   return { ...fresh.read, restarted: true };
 }
