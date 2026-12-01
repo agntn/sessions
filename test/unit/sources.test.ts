@@ -48,6 +48,11 @@ describe("public harness registry", () => {
     expect(listed).toEqual(["claude", "codex", "gemini", "omp", "openclaw", "pi"]);
   });
 
+  it("resumes every file it lists", () => {
+    const resumable = sources().filter((name) => createSource(name).resume !== undefined);
+    expect(resumable).toEqual(["claude", "codex", "gemini", "omp", "openclaw", "pi"]);
+  });
+
   it("gives every harness its own fixture tests", () => {
     const missing = sources().filter(
       (name) => !existsSync(new URL(`${name}-source.test.ts`, import.meta.url)),

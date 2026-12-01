@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { home, osUser } from "../core/env.ts";
 import type {
   Block,
@@ -8,10 +9,13 @@ import type {
   Participant,
   Source,
   SourceFile,
+  SourceFileRead,
   SourceReadOptions,
+  SourceResumeOptions,
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
 import { isRecord, parseJson, scalarText } from "./parsing.ts";
+import { resumeItems } from "./resume.ts";
 
 interface ChatFile {
   readonly path: string;
@@ -119,6 +123,20 @@ function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
   }
 }
 
+/**
+ * The entries of a chat file, or nothing when it won't parse, say mid-rewrite.
+ * @param path - Chat file.
+ * @returns {unknown[] | undefined} Its `messages`.
+ */
+function chatEntries(path: string): unknown[] | undefined {
+  try {
+    const data = parseJson(readFileSync(path, "utf-8"));
+    return isRecord(data) && Array.isArray(data.messages) ? data.messages : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function userBlocks(content: unknown): Block[] {
   return typeof content === "string" && content.length > 0 ? [{ type: "text", text: content }] : [];
 }
@@ -171,21 +189,31 @@ export class GeminiSource implements Source {
     };
   }
 
-  private *readFile(file: ChatFile): Generator<Message> {
-    let data: unknown;
-    try {
-      data = parseJson(readFileSync(file.path, "utf-8"));
-    } catch {
-      return;
-    }
-    if (!isRecord(data) || !Array.isArray(data.messages)) return;
-
+  private *readFile(file: ChatFile, entries = chatEntries(file.path) ?? []): Generator<Message> {
     const sessionId = sessionIdFromPath(file.path);
-    for (const entry of data.messages) {
+    for (const entry of entries) {
       if (!isRecord(entry)) continue;
       const message = this.messageFromEntry(entry, sessionId, file);
       if (message) yield message;
     }
+  }
+
+  /**
+   * Gemini rewrites a chat file whole, so its position counts entries.
+   * @param path - Chat file from `files()`.
+   * @param options - Position from the last read; Gemini has no record hook yet.
+   * @returns {Promise<SourceFileRead>} New messages and the next position.
+   */
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const entries = chatEntries(path);
+    const { start, position, restarted } = resumeItems(entries, options?.position);
+    const file = {
+      path,
+      mtime: (await stat(path)).mtimeMs,
+      ...projectRoot(dirname(dirname(path))),
+    };
+    const messages = [...this.readFile(file, entries?.slice(start) ?? [])];
+    return { messages, position, restarted };
   }
 
   files(): Promise<SourceFile[]> {

@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
@@ -9,11 +10,14 @@ import type {
   Participant,
   Source,
   SourceFile,
+  SourceFileRead,
   SourceReadOptions,
+  SourceResumeOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 interface SessionFile {
   readonly path: string;
@@ -347,6 +351,30 @@ export class PiSource implements Source {
     };
   }
 
+  /**
+   * Turns a transcript's lines into messages under the header they settle.
+   * @param file - Transcript.
+   * @param state - The header an earlier read settled.
+   * @returns {LineState & { header: () => TranscriptHeader | undefined }} The parser.
+   */
+  private lines(
+    file: Readonly<SessionFile>,
+    state?: unknown,
+  ): LineState & { readonly header: () => TranscriptHeader | undefined } {
+    const sessionId = savedText(state, "sessionId");
+    let header: TranscriptHeader | undefined = sessionId
+      ? { sessionId, cwd: savedText(state, "cwd") }
+      : undefined;
+    const take = (line: string): Message | undefined => {
+      const entry = parseJsonRecord(line);
+      header = entry ? entryHeader(entry, header, file.path) : header;
+      return entry && header
+        ? this.nativeMessage(entry, { ...header, mtime: file.mtime })
+        : undefined;
+    };
+    return { take, save: () => ({ ...header }), header: () => header };
+  }
+
   private async *readFile(file: SessionFile, wanted?: string): AsyncGenerator<Message> {
     /**
      * The id lives in the `session` entry. It matches the file name of a
@@ -356,16 +384,27 @@ export class PiSource implements Source {
      * header, so the file stem remains the fallback for headerless or truncated
      * transcripts.
      */
-    let header: TranscriptHeader | undefined;
+    const lines = this.lines(file);
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
-      const entry = parseJsonRecord(line);
-      if (!entry) continue;
-      header = entryHeader(entry, header, file.path);
-      if (!header) continue;
-      if (foreignSession(header.sessionId, wanted)) return;
-      const message = this.nativeMessage(entry, { ...header, mtime: file.mtime });
+      const message = lines.take(line);
+      const header = lines.header();
+      if (header && foreignSession(header.sessionId, wanted)) return;
       if (message) yield message;
     }
+  }
+
+  /**
+   * Picks up a transcript under the header an earlier read settled.
+   * @param path - Transcript from `files()`.
+   * @param options - Position from the last read; Pi has no record hook yet.
+   * @returns {Promise<SourceFileRead>} New messages and the next position.
+   */
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: (await stat(path)).mtimeMs };
+    return resumeLines(path, {
+      position: options?.position,
+      open: (state) => this.lines(file, state),
+    });
   }
 
   /**
