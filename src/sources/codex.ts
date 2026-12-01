@@ -28,6 +28,8 @@ interface SessionFile {
   readonly format: "jsonl" | "json";
 }
 
+type RecordHook = SourceReadOptions["onRecord"];
+
 interface ParsedPayload {
   readonly role: "user" | "assistant" | "tool";
   readonly blocks: Block[];
@@ -406,6 +408,23 @@ function jsonSessionInfo(
   return { id, timestamp, timestampSource: Number.isFinite(nativeTimestamp) ? "session" : "file" };
 }
 
+/**
+ * A legacy JSON rollout's session and items, unless it holds none or another session.
+ * @param file - Legacy JSON rollout.
+ * @param sessionId - Exact session filter.
+ * @returns {{ session: JsonSessionInfo; items: unknown[] } | undefined} What a read walks.
+ */
+function legacyRollout(
+  file: Readonly<SessionFile>,
+  sessionId?: string,
+): { readonly session: JsonSessionInfo; readonly items: readonly unknown[] } | undefined {
+  const data = readJsonObject(file.path);
+  if (!data || !Array.isArray(data.items)) return undefined;
+  const session = jsonSessionInfo(data, file);
+  if (sessionId && session.id !== sessionId) return undefined;
+  return { session, items: data.items };
+}
+
 /** A legacy rollout opens with a flat `session` object, which its first bytes usually hold. */
 const LEGACY_SESSION = /^\s*\{\s*"session"\s*:\s*(\{[^{}]*\})/u;
 
@@ -463,46 +482,64 @@ export class CodexSource implements Source {
     return this.sessionsDirs.some((dir) => existsSync(dir));
   }
 
-  private *readJsonSession(file: SessionFile, sessionId?: string): Generator<Message> {
-    const data = readJsonObject(file.path);
-    if (!data || !Array.isArray(data.items)) return;
-    const session = jsonSessionInfo(data, file);
-    if (sessionId && session.id !== sessionId) return;
-
-    for (const [index, item] of data.items.entries()) {
+  private *readJsonSession(file: SessionFile, options?: SourceReadOptions): Generator<Message> {
+    const rollout = legacyRollout(file, options?.sessionId);
+    if (!rollout) return;
+    const { session, items } = rollout;
+    for (const [index, item] of items.entries()) {
       if (!isRecord(item)) continue;
-      const parsed = parsePayload(item);
-      if (!parsed) continue;
-      const timestamp = session.timestamp + index;
-      yield {
+      const message = this.jsonItemMessage(item, session, session.timestamp + index);
+      options?.onRecord?.({
         source: this.name,
         sessionId: session.id,
-        role: parsed.role,
-        timestamp,
-        timestampSource: session.timestampSource,
-        date: new Date(timestamp).toISOString().split("T")[0],
-        blocks: parsed.blocks,
-        channel: { platform: "cli", name: "codex" },
-        author:
-          parsed.role === "user"
-            ? { platform: "cli", name: this.userName }
-            : { platform: "cli", name: "codex", isBot: true },
-      };
+        file: file.path,
+        raw: item,
+        ...(message && { message }),
+      });
+      if (message) yield message;
     }
   }
 
-  private async *readJsonlSession(file: SessionFile): AsyncGenerator<Message> {
-    const normalizer = new JsonlNormalizer(
-      this.name,
-      sessionIdFromPath(file.path),
-      file.mtime,
-      this.userName,
-    );
-    const lines = jsonlLines(file.path);
-    for await (const line of lines) {
+  private jsonItemMessage(
+    item: Readonly<Record<string, unknown>>,
+    session: Readonly<JsonSessionInfo>,
+    timestamp: number,
+  ): Message | undefined {
+    const parsed = parsePayload(item);
+    if (!parsed) return undefined;
+    return {
+      source: this.name,
+      sessionId: session.id,
+      role: parsed.role,
+      timestamp,
+      timestampSource: session.timestampSource,
+      date: new Date(timestamp).toISOString().split("T")[0],
+      blocks: parsed.blocks,
+      channel: { platform: "cli", name: "codex" },
+      author:
+        parsed.role === "user"
+          ? { platform: "cli", name: this.userName }
+          : { platform: "cli", name: "codex", isBot: true },
+    };
+  }
+
+  private async *readJsonlSession(
+    file: SessionFile,
+    onRecord?: RecordHook,
+  ): AsyncGenerator<Message> {
+    const sessionId = sessionIdFromPath(file.path);
+    const normalizer = new JsonlNormalizer(this.name, sessionId, file.mtime, this.userName);
+    for await (const line of jsonlLines(file.path)) {
       const entry = parseJsonRecord(line);
       if (!entry) continue;
       const message = normalizer.normalize(entry);
+      onRecord?.({
+        source: this.name,
+        sessionId,
+        file: file.path,
+        raw: entry,
+        ...(message && { message }),
+      });
       if (message) yield message;
     }
   }
@@ -537,10 +574,9 @@ export class CodexSource implements Source {
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
-    const sessionId = options?.sessionId || undefined;
     for (const file of await this.rollouts(options)) {
-      if (file.format === "json") yield* this.readJsonSession(file, sessionId);
-      else yield* this.readJsonlSession(file);
+      if (file.format === "json") yield* this.readJsonSession(file, options);
+      else yield* this.readJsonlSession(file, options?.onRecord);
     }
   }
 }

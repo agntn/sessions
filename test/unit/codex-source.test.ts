@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdCompressSync } from "node:zlib";
 import { CodexSource } from "../../src/sources/codex.ts";
-import type { Message, SourceReadOptions } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 
 let tempDir: string;
 
@@ -937,5 +937,75 @@ describe("CodexSource error handling", () => {
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].sessionId).toBe("fallback-session");
+  });
+});
+
+describe("CodexSource onRecord", () => {
+  it("hands over token counts and the mirror it skips, each before its message", async () => {
+    const meta = { type: "session_meta", payload: { id: "abc123", cwd: "/work" } };
+    const event = {
+      type: "event_msg",
+      timestamp: "2026-03-10T10:00:00Z",
+      payload: { type: "user_message", message: "fix the bug" },
+    };
+    const mirror = {
+      type: "response_item",
+      timestamp: "2026-03-10T10:00:00Z",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "fix the bug" }],
+      },
+    };
+    const tokens = {
+      type: "event_msg",
+      timestamp: "2026-03-10T10:00:01Z",
+      payload: { type: "token_count", info: { total_token_usage: { input_tokens: 40 } } },
+    };
+    writeJsonl("rollout-2026-03-10T10-00-00-abc123.jsonl", [meta, event, mirror, tokens]);
+    const file = join(tempDir, "rollout-2026-03-10T10-00-00-abc123.jsonl");
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new CodexSource(tempDir).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const message = seen.find((entry) => !("raw" in entry));
+    const record = { source: "codex", sessionId: "abc123", file };
+    expect(seen).toEqual([
+      { ...record, raw: meta },
+      { ...record, raw: event, message },
+      message,
+      { ...record, raw: mirror },
+      { ...record, raw: tokens },
+    ]);
+    expect(message).toMatchObject({ role: "user", blocks: [{ text: "fix the bug" }] });
+  });
+
+  it("hands over the items of a legacy JSON rollout under its own id", async () => {
+    const developer = {
+      type: "message",
+      role: "developer",
+      content: [{ type: "input_text", text: "system" }],
+    };
+    const user = {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: "hello" }],
+    };
+    writeJson("session-json.json", { session: { id: "ses-json" }, items: [developer, user] });
+    const file = join(tempDir, "session-json.json");
+
+    const records: SourceRecord[] = [];
+    const messages = await collect(new CodexSource(tempDir), {
+      onRecord: (record) => records.push(record),
+    });
+
+    expect(records).toEqual([
+      { source: "codex", sessionId: "ses-json", file, raw: developer },
+      { source: "codex", sessionId: "ses-json", file, raw: user, message: messages[0] },
+    ]);
   });
 });

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync } from "node:fs";
-import type { Message, SourceReadOptions } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
 
 let directory: string | undefined;
@@ -265,5 +265,59 @@ describe("ClaudeSource files", () => {
         mtime: 1_700_000_100_000,
       },
     ]);
+  });
+});
+
+describe("ClaudeSource onRecord", () => {
+  it("hands over every record, the ones it drops included, before each message", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    const project = join(directory, "project");
+    mkdirSync(project);
+    const path = join(project, "session.jsonl");
+    const title = { type: "summary", summary: "Fix the discount" };
+    const listing = {
+      type: "attachment",
+      attachment: { type: "skill_listing", content: "- review: reads diffs" },
+    };
+    const reply = {
+      type: "assistant",
+      timestamp: "2026-01-01T00:00:01.000Z",
+      message: { content: "On it.", usage: { input_tokens: 12, output_tokens: 3 } },
+    };
+    writeFileSync(
+      path,
+      [JSON.stringify(title), "{broken", JSON.stringify(listing), JSON.stringify(reply)].join("\n"),
+    );
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new ClaudeSource(directory).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const [message] = seen.slice(-1);
+    expect(seen).toEqual([
+      { source: "claude", sessionId: "session", file: path, raw: title },
+      { source: "claude", sessionId: "session", file: path, raw: listing },
+      { source: "claude", sessionId: "session", file: path, raw: reply, message },
+      message,
+    ]);
+    expect(message).toMatchObject({ role: "assistant", blocks: [{ text: "On it." }] });
+  });
+
+  it("lets an error thrown by the hook reach the caller", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    const project = join(directory, "project");
+    mkdirSync(project);
+    writeFileSync(join(project, "session.jsonl"), userLine("hello"));
+
+    await expect(
+      collect(new ClaudeSource(directory), {
+        onRecord: () => {
+          throw new Error("caller broke");
+        },
+      }),
+    ).rejects.toThrow("caller broke");
   });
 });

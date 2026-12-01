@@ -69,6 +69,19 @@ export interface SourceReadOptions {
   readonly activeSince?: number;
   /** Absolute directory a listing keeps. Same deal: only whole sessions proven elsewhere go. */
   readonly cwd?: string;
+  /** Gets every native record, skipped ones too. Only Claude and Codex call it so far. */
+  readonly onRecord?: (record: SourceRecord) => void;
+}
+
+/** One decoded native record, raw, for whatever the normalized messages leave out. */
+export interface SourceRecord {
+  readonly source: string;
+  readonly sessionId: string;
+  /** The native file it came from. */
+  readonly file: string;
+  readonly raw: Readonly<Record<string, unknown>>;
+  /** The message `read()` built from it, when it built one. */
+  readonly message?: Message;
 }
 
 /** One session summary projected without retaining its message payloads. */

@@ -10,6 +10,7 @@ export type {
   Source,
   SourceFile,
   SourceReadOptions,
+  SourceRecord,
   SessionListFilter,
   SourceSessionSummary,
   SourceSummaryWindow,
