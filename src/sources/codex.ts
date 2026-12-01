@@ -7,6 +7,7 @@ import {
   readSync,
   statSync,
 } from "node:fs";
+import { stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
@@ -721,10 +722,10 @@ export class CodexSource implements Source {
    * @param options - Position and record hook.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
-  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
-    const mtime = statSync(path).mtimeMs;
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const mtime = (await stat(path)).mtimeMs;
     if (path.endsWith(".json")) {
-      return Promise.resolve(this.resumeJson({ path, mtime, format: "json" }, options));
+      return this.resumeJson({ path, mtime, format: "json" }, options);
     }
     const file = { path, mtime, format: "jsonl" } as const;
     return resumeLines(path, {

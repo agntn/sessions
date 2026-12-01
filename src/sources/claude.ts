@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
@@ -360,8 +360,8 @@ export class ClaudeSource implements Source {
     }
   }
 
-  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
-    const file = { path, mtime: statSync(path).mtimeMs };
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
       open: (state) => this.lines(file, { onRecord: options?.onRecord, state }),

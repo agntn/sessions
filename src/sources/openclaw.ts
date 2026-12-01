@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { home } from "../core/env.ts";
 import type {
@@ -335,8 +336,8 @@ export class OpenClawSource implements Source {
    * @param options - Position from the last read; OpenClaw has no record hook yet.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
-  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
-    const file = { path, mtime: statSync(path).mtimeMs };
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
       open: (state) => this.lines(file, state),

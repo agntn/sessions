@@ -215,6 +215,29 @@ describe.each(fixtures)("$name resume", ({ source, file, records }) => {
 });
 
 describe("claude resume", () => {
+  it("starts over when the file shrank past the position but kept what it covered", async () => {
+    const base = root();
+    const path = join(base, "project", "chat.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    const turn = (text: string): string =>
+      jsonl([{ type: "user", timestamp: at(1), message: { content: text } }]);
+    writeFileSync(path, `${turn("one")}${turn("two").slice(0, 20)}`);
+    const reader = new ClaudeSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, `${turn("one")}${turn("two").slice(0, 10)}`);
+    const read = await reader.resume(path, { position: first.position });
+
+    expect(first.messages).toHaveLength(1);
+    expect(read).toMatchObject({ restarted: true, messages: [{ blocks: [{ text: "one" }] }] });
+  });
+
+  it("rejects instead of throwing when the file is gone", async () => {
+    const reader = new ClaudeSource(root());
+    const read = reader.resume(join(root(), "gone.jsonl"));
+    await expect(read).rejects.toThrow(/ENOENT/u);
+  });
+
   it("carries lines and the guard across read chunks", async () => {
     const base = root();
     const path = join(base, "project", "long.jsonl");
@@ -247,18 +270,19 @@ describe("claude resume", () => {
 describe("codex resume", () => {
   it("skips what a zstd rollout already handed out, though it decodes from the top", async () => {
     const base = root();
-    const [first, ...rest] = fixtures[1]?.records ?? [];
+    const records = fixtures[1]?.records ?? [];
     const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl.zst");
-    writeFileSync(path, zstdCompressSync(jsonl([first])));
+    writeFileSync(path, zstdCompressSync(jsonl(records.slice(0, 4))));
     const reader = new CodexSource(base);
 
     const before = await reader.resume(path);
-    writeFileSync(path, zstdCompressSync(jsonl([first, ...rest])));
+    writeFileSync(path, zstdCompressSync(jsonl(records)));
     const after = await reader.resume(path, { position: before.position });
 
-    expect(before.messages).toEqual([]);
+    const full = await readAll(reader);
+    expect(before.messages).toEqual(full.slice(0, 1));
     expect(after.restarted).toBe(false);
-    expect(after.messages).toEqual(await readAll(reader));
+    expect(after.messages).toEqual(full.slice(1));
   });
 
   it("hands the hook only the records past the position", async () => {

@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
@@ -398,8 +399,8 @@ export class PiSource implements Source {
    * @param options - Position from the last read; Pi has no record hook yet.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
-  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
-    const file = { path, mtime: statSync(path).mtimeMs };
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
       open: (state) => this.lines(file, state),

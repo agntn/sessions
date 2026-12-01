@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { home, osUser } from "../core/env.ts";
 import type {
@@ -203,12 +204,16 @@ export class GeminiSource implements Source {
    * @param options - Position from the last read; Gemini has no record hook yet.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
-  resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
     const entries = chatEntries(path);
     const { start, position, restarted } = resumeItems(entries, options?.position);
-    const file = { path, mtime: statSync(path).mtimeMs, ...projectRoot(dirname(dirname(path))) };
+    const file = {
+      path,
+      mtime: (await stat(path)).mtimeMs,
+      ...projectRoot(dirname(dirname(path))),
+    };
     const messages = [...this.readFile(file, entries?.slice(start) ?? [])];
-    return Promise.resolve({ messages, position, restarted });
+    return { messages, position, restarted };
   }
 
   files(): Promise<SourceFile[]> {

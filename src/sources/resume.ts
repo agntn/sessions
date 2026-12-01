@@ -5,7 +5,7 @@ import { createZstdDecompress } from "node:zlib";
 import type { Message, SourceFileRead } from "../core/types.ts";
 import { isRecord, parseJsonRecord } from "./parsing.ts";
 
-/** Bytes before a position that must still match for a read to pick up there. */
+/** Bytes before a position that must still match. Harnesses append, so the rest isn't rehashed. */
 const GUARD_BYTES = 64;
 const NEWLINE = 0x0a;
 
@@ -15,6 +15,8 @@ interface FilePosition {
   readonly offset: number;
   /** Hash of what `offset` covered: its last bytes, or every item. A rewritten file shows. */
   readonly guard: string;
+  /** Decoded bytes the file held, cut last line too, so any shrink shows. */
+  readonly size?: number;
   readonly state?: unknown;
 }
 
@@ -66,7 +68,8 @@ function encodePosition(position: Readonly<FilePosition>): string {
 function decodePosition(text: string | undefined): FilePosition | undefined {
   const value = parseJsonRecord(Buffer.from(text ?? "", "base64url").toString("utf8"));
   if (!value || !isOffset(value.offset) || typeof value.guard !== "string") return undefined;
-  return { offset: value.offset, guard: value.guard, state: value.state };
+  const size = isOffset(value.size) ? { size: value.size } : {};
+  return { offset: value.offset, guard: value.guard, ...size, state: value.state };
 }
 
 /**
@@ -156,7 +159,7 @@ class FileLines {
 
   /** @returns {Omit<FilePosition, "state">} Where the next read starts. */
   end(): Omit<FilePosition, "state"> {
-    return { offset: this.split.end, guard: this.split.guard() };
+    return { offset: this.split.end, guard: this.split.guard(), size: this.split.at };
   }
 
   /** @returns {boolean} Zstd, which can't seek, so it decodes from the top and skips. */
@@ -188,7 +191,7 @@ class FileLines {
         if (this.reached()) yield* this.split.drain();
         else if (!this.held) return;
       }
-      this.held &&= this.checked;
+      this.held &&= this.checked && this.split.at >= (this.position.size ?? 0);
     } finally {
       input.destroy();
     }
