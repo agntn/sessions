@@ -591,15 +591,9 @@ function renderMessageWindow(
  * @returns {string | undefined} The display label, or `undefined` when no override exists.
  */
 function overrideLabel(params: SourceParamsInput): string | undefined {
-  const path = params.path?.trim();
-  if (path) return quoted(path);
-  return (
-    params.paths
-      ?.map((item) => item.trim())
-      .filter(Boolean)
-      .map(quoted)
-      .join(", ") || undefined
-  );
+  const options = optionsFrom(params);
+  if (options?.paths) return options.paths.map(quoted).join(", ");
+  return options?.path === undefined ? undefined : quoted(options.path);
 }
 
 /**

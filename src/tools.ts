@@ -40,7 +40,8 @@ const path = Type.Optional(
 
 const paths = Type.Optional(
   Type.Array(Type.String({ minLength: 1 }), {
-    description: "Override multiple native data paths for sources that support them",
+    description:
+      "Several native data paths for the single source, all of them read. Wins over path.",
   }),
 );
 

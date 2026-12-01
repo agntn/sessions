@@ -540,11 +540,12 @@ function legacySessionId(path: string): string {
 /**
  * The dated tree plus the flat folder Codex hides archived threads in, both under `$CODEX_HOME`.
  *
- * @param sessionsDir - Directory override.
+ * @param sessionsDirs - Directory overrides.
  * @returns {readonly string[]} Directories to walk.
  */
-function sessionDirs(sessionsDir?: string): readonly string[] {
-  if (sessionsDir !== undefined) return [sessionsDir];
+function sessionDirs(sessionsDirs?: string | readonly string[]): readonly string[] {
+  if (typeof sessionsDirs === "string") return [sessionsDirs];
+  if (sessionsDirs?.length) return sessionsDirs;
   const codexHome = process.env.CODEX_HOME?.trim() || join(home(), ".codex");
   return [join(codexHome, "sessions"), join(codexHome, "archived_sessions")];
 }
@@ -554,8 +555,8 @@ export class CodexSource implements Source {
   private sessionsDirs: readonly string[];
   private userName: string;
 
-  constructor(sessionsDir?: string) {
-    this.sessionsDirs = sessionDirs(sessionsDir);
+  constructor(sessionsDirs?: string | readonly string[]) {
+    this.sessionsDirs = sessionDirs(sessionsDirs);
     this.userName = osUser();
   }
 
