@@ -157,19 +157,6 @@ function settledSessionId(
   return entry.type === "message" ? current : undefined;
 }
 
-/**
- * Reads extension messages too; the header peek still skips them.
- * @param entry - Transcript entry.
- * @param current - Id settled so far.
- * @returns {string | undefined} Its id, or nothing to skip it.
- */
-function readSessionId(
-  entry: Readonly<Record<string, unknown>>,
-  current: string,
-): string | undefined {
-  return entry.type === "custom_message" ? current : settledSessionId(entry, current);
-}
-
 function settledHeader(
   entry: Readonly<Record<string, unknown>>,
   stem: string,
@@ -206,6 +193,24 @@ function transcriptHeader(path: string): TranscriptHeader {
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The header an entry reads under. An extension message ahead of the header asks the header.
+ * @param entry - Transcript entry.
+ * @param header - Header settled so far.
+ * @param path - Transcript path.
+ * @returns {TranscriptHeader | undefined} The header, or nothing before one settles.
+ */
+function entryHeader(
+  entry: Readonly<Record<string, unknown>>,
+  header: Readonly<TranscriptHeader> | undefined,
+  path: string,
+): TranscriptHeader | undefined {
+  if (entry.type === "custom_message") return header ?? transcriptHeader(path);
+  const next = settledHeader(entry, header?.sessionId ?? sessionIdFromPath(path));
+  if (!next) return header;
+  return entry.type === "session" ? { ...header, ...next } : (header ?? next);
 }
 
 /**
@@ -309,7 +314,7 @@ export class PiSource implements Source {
     transcript: Readonly<Transcript>,
   ): Message | undefined {
     if (entry.type === "custom_message") return this.extensionMessage(entry, transcript);
-    return isRecord(entry.message)
+    return entry.type === "message" && isRecord(entry.message)
       ? this.messageFromEntry(entry, entry.message, transcript)
       : undefined;
   }
@@ -351,20 +356,14 @@ export class PiSource implements Source {
      * header, so the file stem remains the fallback for headerless or truncated
      * transcripts.
      */
-    let sessionId = sessionIdFromPath(file.path);
-    let cwd: string | undefined;
+    let header: TranscriptHeader | undefined;
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
       const entry = parseJsonRecord(line);
       if (!entry) continue;
-      const settled = readSessionId(entry, sessionId);
-      if (settled === undefined) continue;
-      sessionId = settled;
-      if (foreignSession(sessionId, wanted)) return;
-      if (entry.type === "session") {
-        cwd = scalarText(entry.cwd) || cwd;
-        continue;
-      }
-      const message = this.nativeMessage(entry, { sessionId, mtime: file.mtime, cwd });
+      header = entryHeader(entry, header, file.path);
+      if (!header) continue;
+      if (foreignSession(header.sessionId, wanted)) return;
+      const message = this.nativeMessage(entry, { ...header, mtime: file.mtime });
       if (message) yield message;
     }
   }

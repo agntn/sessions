@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import type { Message } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions } from "../../src/core/types.ts";
 import { OmpSource } from "../../src/sources/omp.ts";
 import { PiSource } from "../../src/sources/pi.ts";
 import { listSourceSessions } from "../../src/tool-reader.ts";
@@ -181,15 +181,22 @@ describe("PiSource", () => {
     );
     const source = new PiSource(directory);
 
-    const [file] = await source.files();
-    const messages: Message[] = [];
-    for await (const message of source.read({ cwd: "/work/app" })) messages.push(message);
+    const read = async (options: SourceReadOptions): Promise<unknown[]> => {
+      const found: unknown[] = [];
+      for await (const message of source.read(options)) {
+        found.push([message.sessionId, message.context?.cwd, message.blocks[0]?.text]);
+      }
+      return found;
+    };
+    const expected = [
+      ["header-id", "/work/app", "Goal active"],
+      ["header-id", "/work/app", "hello"],
+    ];
 
-    expect(file?.sessionId).toBe("header-id");
-    expect(messages.at(-1)).toMatchObject({
-      sessionId: "header-id",
-      context: { cwd: "/work/app" },
-    });
+    expect((await source.files())[0]?.sessionId).toBe("header-id");
+    expect(await read({ sessionId: "header-id" })).toEqual(expected);
+    expect(await read({ cwd: "/work/app" })).toEqual(expected);
+    expect(await read({ sessionId: "file-id" })).toEqual([]);
   });
 
   it("names a session by its user's words, not an extension banner ahead of them", async () => {
