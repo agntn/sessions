@@ -13,7 +13,7 @@ import type {
   SourceReadOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles } from "./files.ts";
+import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 interface SessionFile {
@@ -95,7 +95,7 @@ function parseBlocks(content: unknown): Block[] {
 }
 
 function sessionIdFromPath(path: string): string {
-  return path.split("/").pop()?.replace(".jsonl", "") || "";
+  return fileName(path).replace(".jsonl", "");
 }
 
 /** Read size for the `cwd` scan. */

@@ -10,7 +10,7 @@ import type {
   SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
-import { listedFiles } from "./files.ts";
+import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 const RE_DISCORD_DM = /^\[Discord (\S+) user id:(\d+)/;
@@ -135,7 +135,7 @@ function parseBlocks(content: unknown): Block[] {
 }
 
 function sessionIdFromPath(path: string): string {
-  return path.split("/").pop()?.replace(".jsonl", "") || "";
+  return fileName(path).replace(".jsonl", "");
 }
 
 function* walkJsonl(dirs: readonly string[], sessionId?: string): Generator<string> {

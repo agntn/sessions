@@ -12,7 +12,7 @@ import type {
   SourceReadOptions,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles } from "./files.ts";
+import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 interface SessionFile {
@@ -122,7 +122,7 @@ function nativeRole(value: unknown): Message["role"] | undefined {
 }
 
 function sessionIdFromPath(path: string): string {
-  return path.split("/").pop()?.split("_").pop()?.replace(".jsonl", "") || "";
+  return fileName(path).split("_").pop()?.replace(".jsonl", "") || "";
 }
 
 /** Chunk size for a filtered read, so a foreign file costs one small read before it is dropped. */
