@@ -285,6 +285,29 @@ describe("codex resume", () => {
     expect(after.messages).toEqual(full.slice(1));
   });
 
+  it("hands the hook nothing from a read it threw away", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
+    const say = (text: string): unknown => ({
+      type: "event_msg",
+      timestamp: at(1),
+      payload: { type: "user_message", message: text },
+    });
+    writeFileSync(path, `${jsonl([say("one")])}${JSON.stringify(say("x".repeat(500)))}`);
+    const reader = new CodexSource(base);
+    const first = await reader.resume(path);
+
+    writeFileSync(path, jsonl([say("one"), say("two")]));
+    const seen: unknown[] = [];
+    const read = await reader.resume(path, {
+      position: first.position,
+      onRecord: (record) => seen.push(record.raw),
+    });
+
+    expect(read.restarted).toBe(true);
+    expect(seen).toEqual([say("one"), say("two")]);
+  });
+
   it("hands the hook only the records past the position", async () => {
     const base = root();
     const records = fixtures[1]?.records ?? [];

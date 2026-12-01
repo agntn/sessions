@@ -364,7 +364,8 @@ export class ClaudeSource implements Source {
     const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
-      open: (state) => this.lines(file, { onRecord: options?.onRecord, state }),
+      onRecord: options?.onRecord,
+      open: (state, onRecord) => this.lines(file, { onRecord, state }),
     });
   }
 

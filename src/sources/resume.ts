@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { pipeline, type Readable } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
-import type { Message, SourceFileRead } from "../core/types.ts";
+import type { Message, SourceFileRead, SourceRecord } from "../core/types.ts";
 import { isRecord, parseJsonRecord } from "./parsing.ts";
 
 /** Bytes before a position that must still match. Harnesses append, so the rest isn't rehashed. */
@@ -223,8 +223,9 @@ async function readLines(
 /**
  * Reads a JSONL session file from where the last read stopped.
  * @param path - Session file.
- * @param options - The caller's position and a parser factory.
+ * @param options - The caller's position, record hook and a parser factory.
  * @param options.position - Position from the previous read of this file.
+ * @param options.onRecord - Gets the records of the read that counts, never of a discarded one.
  * @param options.open - Builds the parser from a saved state, or a fresh one.
  * @returns {Promise<SourceFileRead>} New messages and the next position.
  */
@@ -232,16 +233,24 @@ export async function resumeLines(
   path: string,
   options: {
     readonly position?: string;
-    readonly open: (state?: unknown) => LineState;
+    readonly onRecord?: (record: SourceRecord) => void;
+    readonly open: (state: unknown, onRecord: (record: SourceRecord) => void) => LineState;
   },
 ): Promise<SourceFileRead> {
   const position = decodePosition(options.position);
+  const held: SourceRecord[] = [];
   const resumed = await readLines(path, {
     position: position ?? START,
-    state: options.open(position?.state),
+    state: options.open(position?.state, (record) => held.push(record)),
   });
-  if (resumed.held) return { ...resumed.read, restarted: Boolean(options.position) && !position };
-  const fresh = await readLines(path, { position: START, state: options.open() });
+  if (resumed.held) {
+    if (options.onRecord) held.forEach(options.onRecord);
+    return { ...resumed.read, restarted: Boolean(options.position) && !position };
+  }
+  const fresh = await readLines(path, {
+    position: START,
+    state: options.open(undefined, options.onRecord ?? (() => {})),
+  });
   return { ...fresh.read, restarted: true };
 }
 
