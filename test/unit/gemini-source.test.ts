@@ -357,7 +357,7 @@ describe("GeminiSource files", () => {
     const second = join(tempDir, "project-2", "chats", "chat-002.json");
     utimesSync(first, 1_700_000_100, 1_700_000_100);
     utimesSync(second, 1_700_000_000, 1_700_000_000);
-
+    symlinkSync(join(tempDir, "gone.json"), join(tempDir, "project-1", "chats", "dangling.json"));
     const size = JSON.stringify({ messages: [] }).length;
 
     expect(await new GeminiSource(tempDir).files()).toEqual([
