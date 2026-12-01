@@ -196,6 +196,30 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
   });
 
   it.each([
+    { layout: "the npm package", extra: [] },
+    { layout: "a checkout that serves src/", extra: ["src"] },
+  ])("names the missing MCP server package in $layout", async ({ extra }) => {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      readonly files: readonly string[];
+    };
+    const copy = copyOf(tmpdir(), [...manifest.files, ...extra, "package.json"]);
+    cpSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"), {
+      recursive: true,
+      dereference: true,
+    });
+    const run = execute(process.execPath, [join(copy, "dist/cli.mjs"), "mcp"], { cwd: copy });
+    run.child.stdin?.end();
+    const failure = await run.then(
+      () => undefined,
+      (error: unknown) => error as { code: number; stderr: string },
+    );
+    expect(failure?.code).toBe(1);
+    expect(failure?.stderr).toBe(
+      "sessions mcp needs @modelcontextprotocol/server. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p @modelcontextprotocol/server sessions mcp\n",
+    );
+  });
+
+  it.each([
     { from: "source", env: {} },
     { from: "bundle", env: { SESSIONS_DIST: "1" } },
   ])("lets a client pinned to 2026 list the tools, from the $from", async ({ env }) => {

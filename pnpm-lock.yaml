@@ -9,9 +9,6 @@ catalogs:
     '@agntn/tools':
       specifier: 0.4.0
       version: 0.4.0
-    '@modelcontextprotocol/server':
-      specifier: 2.4.0
-      version: 2.4.0
   dev:
     '@agntn/ox':
       specifier: 0.1.0
@@ -23,6 +20,9 @@ catalogs:
       specifier: 0.99.2
       version: 0.99.2
     '@modelcontextprotocol/client':
+      specifier: 2.4.0
+      version: 2.4.0
+    '@modelcontextprotocol/server':
       specifier: 2.4.0
       version: 2.4.0
     '@oh-my-pi/pi-coding-agent':
@@ -57,9 +57,6 @@ importers:
       '@agntn/tools':
         specifier: catalog:deps
         version: 0.4.0(@earendil-works/pi-coding-agent@0.99.2(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.30.1(zod@4.4.3))(@smithy/signature-v4@5.7.3)(ws@8.21.3)(zod@4.4.3))(@modelcontextprotocol/server@2.4.0)(@oh-my-pi/pi-coding-agent@18.22.2)(ai@7.0.183(zod@4.4.3))(zod@4.4.3)
-      '@modelcontextprotocol/server':
-        specifier: catalog:deps
-        version: 2.4.0
     devDependencies:
       '@agntn/ox':
         specifier: catalog:dev
@@ -71,6 +68,9 @@ importers:
         specifier: catalog:dev
         version: 0.99.2
       '@modelcontextprotocol/client':
+        specifier: catalog:dev
+        version: 2.4.0
+      '@modelcontextprotocol/server':
         specifier: catalog:dev
         version: 2.4.0
       '@oh-my-pi/pi-coding-agent':
