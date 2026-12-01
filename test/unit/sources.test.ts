@@ -17,6 +17,7 @@ import {
   createSource,
   has,
   listSourceSessions,
+  readSourceSessionTail,
   SourcePathError,
   sources,
   UnknownSourceError,
@@ -220,6 +221,21 @@ describe("public harness registry", () => {
     expect(await texts(createSource("openclaw", { paths: [customPath, archive] }))).toEqual([
       "archived",
     ]);
+  });
+
+  it("tails a split session by time, not by the order of its paths", async () => {
+    customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+    const recent = join(customPath, "recent");
+    const archive = join(customPath, "archive");
+    mkdirSync(recent);
+    mkdirSync(archive);
+    writeFileSync(join(recent, "same.jsonl"), claudeUser("newest", 2));
+    writeFileSync(join(archive, "same.jsonl"), claudeUser("oldest", 1));
+
+    const source = createSource("claude", { paths: [recent, archive] });
+    expect(await texts(source)).toEqual(["oldest", "newest"]);
+    const tail = await readSourceSessionTail(source, "same", { limit: 1 });
+    expect(tail.messages.map((message) => message.blocks[0]?.text)).toEqual(["newest"]);
   });
 
   it("lets paths win over path", async () => {

@@ -10,9 +10,10 @@ import type {
 /**
  * One source over several native locations, each read by its own single-path adapter.
  *
- * Locations are read one after another in the given order, so message indices stay stable between
- * calls. A listing falls back to scanning `read()`, since a native summary window can't page
- * across two stores. Activity and directory pruning stay off, because one location can't prove a
+ * Locations are interleaved by message time, each keeping its own order, so a session split
+ * between an archive and a live folder reads oldest first whichever one comes first in `paths`.
+ * A listing falls back to scanning `read()`, since a native summary window can't page across
+ * two stores. Activity and directory pruning stay off, because one location can't prove a
  * session that also lives in another ended early.
  *
  * @param parts - Adapters of one harness, one per location.
@@ -49,19 +50,51 @@ function wholeSessions(options?: SourceReadOptions): SourceReadOptions | undefin
   };
 }
 
+/** One location's stream and the message it would hand out next. */
+interface Head {
+  readonly stream: AsyncGenerator<Message>;
+  message: Message;
+}
+
 /**
- * Messages from every location, in location order.
+ * Messages from every location, the earliest pending one first; ties go to the location listed first.
  * @param parts - Adapters, one per location.
- * @param options - Filters passed to each adapter unchanged.
+ * @param options - Filters passed to each adapter.
  * @yields {Message} Each message.
  */
 async function* readAll(
   parts: readonly Readonly<Source>[],
   options?: SourceReadOptions,
 ): AsyncGenerator<Message> {
+  const heads: Head[] = [];
   for (const part of parts) {
-    if (part.available()) yield* part.read(options);
+    if (!part.available()) continue;
+    const stream = part.read(options);
+    const first = await stream.next();
+    if (!first.done) heads.push({ stream, message: first.value });
   }
+  while (heads.length > 0) {
+    const index = earliest(heads.map((head) => head.message.timestamp));
+    const head = heads[index];
+    if (!head) return;
+    yield head.message;
+    const next = await head.stream.next();
+    if (next.done) heads.splice(index, 1);
+    else head.message = next.value;
+  }
+}
+
+/**
+ * Position of the earliest time, the first one on a tie.
+ * @param times - Time of each pending message, in location order.
+ * @returns {number} Its index.
+ */
+function earliest(times: readonly number[]): number {
+  let best = 0;
+  for (const [index, time] of times.entries()) {
+    if (time < (times[best] ?? Infinity)) best = index;
+  }
+  return best;
 }
 
 /**
