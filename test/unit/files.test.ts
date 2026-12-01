@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { dirname, join, posix, sep, win32 } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { Source } from "../../src/core/types.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
@@ -37,28 +37,42 @@ describe("fileName", () => {
   });
 });
 
-/** POSIX allows a backslash in a file name, so each adapter gets the path Windows would hand it. */
+/** Windows paths carry backslashes already; POSIX takes one inside the file name instead. */
+const prefix = sep === "\\" ? "" : "proj\\";
+
 const adapters: readonly {
   readonly name: string;
   readonly source: (root: string) => Source;
-  readonly file: string;
+  readonly directory: readonly string[];
+  readonly extension: string;
 }[] = [
-  { name: "claude", source: (root) => new ClaudeSource(root), file: "project/proj\\abc.jsonl" },
-  { name: "codex", source: (root) => new CodexSource(root), file: "proj\\abc.jsonl" },
+  {
+    name: "claude",
+    source: (root) => new ClaudeSource(root),
+    directory: ["project"],
+    extension: ".jsonl",
+  },
+  { name: "codex", source: (root) => new CodexSource(root), directory: [], extension: ".jsonl" },
   {
     name: "gemini",
     source: (root) => new GeminiSource(root),
-    file: "project/chats/proj\\abc.json",
+    directory: ["project", "chats"],
+    extension: ".json",
   },
-  { name: "openclaw", source: (root) => new OpenClawSource([root]), file: "proj\\abc.jsonl" },
-  { name: "pi", source: (root) => new PiSource(root), file: "proj\\abc.jsonl" },
+  {
+    name: "openclaw",
+    source: (root) => new OpenClawSource([root]),
+    directory: [],
+    extension: ".jsonl",
+  },
+  { name: "pi", source: (root) => new PiSource(root), directory: [], extension: ".jsonl" },
 ];
 
-describe.each(adapters)("$name session files", ({ source, file }) => {
+describe.each(adapters)("$name session files", ({ source, directory: parts, extension }) => {
   it("names a session after the file, not the path before a backslash", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-files-"));
-    const path = join(directory, file);
-    mkdirSync(posix.dirname(path), { recursive: true });
+    const path = join(directory, ...parts, `${prefix}abc${extension}`);
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "");
 
     const files = await source(directory).files?.();
