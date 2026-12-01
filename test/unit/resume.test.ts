@@ -332,7 +332,7 @@ describe("codex resume", () => {
     expect(seen).toEqual([say("one"), say("two")]);
   });
 
-  it("hands the hook each record as the read reaches it", async () => {
+  it("calls the hook with one argument per record", async () => {
     const base = root();
     const records = fixtures[1]?.records ?? [];
     const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
