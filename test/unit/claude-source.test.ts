@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { ClaudeSource } from "../../src/sources/claude.ts";
 
 let directory: string | undefined;
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (directory) rmSync(directory, { recursive: true, force: true });
   directory = undefined;
 });
@@ -26,6 +27,38 @@ async function collect(
 }
 
 describe("ClaudeSource", () => {
+  it("reads $CLAUDE_CONFIG_DIR/projects when no path is passed", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    for (const [root, id] of [
+      [".claude", "home"],
+      ["work", "config"],
+    ]) {
+      mkdirSync(join(directory, root, "projects", "project"), { recursive: true });
+      writeFileSync(join(directory, root, "projects", "project", `${id}.jsonl`), userLine(id));
+    }
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(directory, "work"));
+
+    const messages = await collect(new ClaudeSource());
+
+    expect(messages.map((message) => message.sessionId)).toEqual(["config"]);
+  });
+
+  it("falls back to ~/.claude/projects when $CLAUDE_CONFIG_DIR is blank", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    mkdirSync(join(directory, ".claude", "projects", "project"), { recursive: true });
+    writeFileSync(
+      join(directory, ".claude", "projects", "project", "home.jsonl"),
+      userLine("home"),
+    );
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", " ");
+
+    const messages = await collect(new ClaudeSource());
+
+    expect(messages.map((message) => message.sessionId)).toEqual(["home"]);
+  });
+
   it("reads a native JSONL session without truncating message text", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
     const project = join(directory, "project");
