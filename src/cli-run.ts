@@ -19,11 +19,37 @@ function isRefusal(error: unknown): boolean {
   );
 }
 
+/** The optional peer behind `sessions mcp`. */
+const mcpServer = "@modelcontextprotocol/server";
+
+/**
+ * Whether `sessions mcp` is about to start without its optional peer.
+ *
+ * @param argv - Arguments after the binary.
+ * @returns {boolean} Whether the MCP server package is missing.
+ */
+function lacksMcpServer(argv: readonly string[]): boolean {
+  if (argv.length !== 1 || argv[0] !== "mcp") return false;
+  try {
+    import.meta.resolve(mcpServer);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Runs one command line.
  *
  * @param argv - Arguments after the binary.
  */
 export async function runSessionsCli(argv: readonly string[]): Promise<void> {
+  if (lacksMcpServer(argv)) {
+    process.stderr.write(
+      `sessions mcp needs ${mcpServer}. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p ${mcpServer} sessions mcp\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   await runCli({ ...serverInfo, tools: sessionsTools, mcp: true, expected: isRefusal }, argv);
 }

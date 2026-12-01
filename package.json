@@ -73,14 +73,14 @@
     "prepack": "pnpm run build"
   },
   "dependencies": {
-    "@agntn/tools": "catalog:deps",
-    "@modelcontextprotocol/server": "catalog:deps"
+    "@agntn/tools": "catalog:deps"
   },
   "devDependencies": {
     "@agntn/ox": "catalog:dev",
     "@earendil-works/pi-coding-agent": "catalog:dev",
     "@earendil-works/pi-tui": "catalog:dev",
     "@modelcontextprotocol/client": "catalog:dev",
+    "@modelcontextprotocol/server": "catalog:dev",
     "@oh-my-pi/pi-coding-agent": "catalog:dev",
     "@types/node": "catalog:dev",
     "ai": "catalog:dev",
@@ -92,6 +92,7 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
+    "@modelcontextprotocol/server": ">=2.2.0 <3",
     "@oh-my-pi/pi-coding-agent": ">=18.0.0 <19",
     "ai": ">=7.0.0 <8"
   },
@@ -100,6 +101,9 @@
       "optional": true
     },
     "@earendil-works/pi-tui": {
+      "optional": true
+    },
+    "@modelcontextprotocol/server": {
       "optional": true
     },
     "@oh-my-pi/pi-coding-agent": {

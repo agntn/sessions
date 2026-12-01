@@ -195,6 +195,25 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     expect(loadedBundle(loaded, copy)).toBe(false);
   });
 
+  it("names the missing MCP server package instead of crashing on the import", async () => {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      readonly files: readonly string[];
+    };
+    const copy = copyOf(tmpdir(), [...manifest.files, "package.json"]);
+    mkdirSync(join(copy, "node_modules/@agntn"), { recursive: true });
+    symlinkSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"));
+    const run = execute(process.execPath, [join(copy, "dist/cli.mjs"), "mcp"], { cwd: copy });
+    run.child.stdin?.end();
+    const failure = await run.then(
+      () => undefined,
+      (error: unknown) => error as { code: number; stderr: string },
+    );
+    expect(failure?.code).toBe(1);
+    expect(failure?.stderr).toBe(
+      "sessions mcp needs @modelcontextprotocol/server. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p @modelcontextprotocol/server sessions mcp\n",
+    );
+  });
+
   it.each([
     { from: "source", env: {} },
     { from: "bundle", env: { SESSIONS_DIST: "1" } },

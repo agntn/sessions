@@ -120,13 +120,21 @@ One call with `{ "lastHours": 24 }` covers every available harness. Read the int
   "mcpServers": {
     "sessions": {
       "command": "npx",
-      "args": ["-y", "@agntn/sessions", "mcp"]
+      "args": [
+        "-y",
+        "-p",
+        "@agntn/sessions",
+        "-p",
+        "@modelcontextprotocol/server",
+        "sessions",
+        "mcp"
+      ]
     }
   }
 }
 ```
 
-The server speaks stdio and works with 2025 and 2026 MCP clients. For your own transport, take `createMcpServer()` from `@agntn/sessions/mcp`.
+The server speaks stdio and works with 2025 and 2026 MCP clients. For your own transport, take `createMcpServer()` from `@agntn/sessions/mcp`. Running `sessions mcp` locally? Add `@modelcontextprotocol/server` yourself. Library users don't have to carry a server they never start.
 
 ### Pi and OMP
 
