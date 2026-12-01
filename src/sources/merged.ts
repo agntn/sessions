@@ -12,7 +12,8 @@ import type {
  *
  * Locations are read one after another in the given order, so message indices stay stable between
  * calls. A listing falls back to scanning `read()`, since a native summary window can't page
- * across two stores.
+ * across two stores. Activity and directory pruning stay off, because one location can't prove a
+ * session that also lives in another ended early.
  *
  * @param parts - Adapters of one harness, one per location.
  * @returns {Source} A source reading every location.
@@ -23,7 +24,7 @@ export function mergedSource(parts: readonly Readonly<Source>[]): Source {
   const merged: Source = {
     name: first.name,
     available: () => parts.some((part) => part.available()),
-    read: (options?: SourceReadOptions) => readAll(parts, options),
+    read: (options?: SourceReadOptions) => readAll(parts, wholeSessions(options)),
   };
   if (parts.every((part) => part.files !== undefined)) merged.files = () => filesOf(parts);
   /** Every adapter resumes from the file path alone, so the first one serves files of all. */
@@ -33,6 +34,19 @@ export function mergedSource(parts: readonly Readonly<Source>[]): Source {
       resume.call(first, path, options);
   }
   return merged;
+}
+
+/**
+ * Drops the filters an adapter answers by pruning sessions; the listing applies them after merging.
+ * @param options - Filters from the caller.
+ * @returns {SourceReadOptions | undefined} The session id and record hook only.
+ */
+function wholeSessions(options?: SourceReadOptions): SourceReadOptions | undefined {
+  if (options === undefined) return undefined;
+  return {
+    ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+    ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord }),
+  };
 }
 
 /**

@@ -41,7 +41,7 @@ const path = Type.Optional(
 const paths = Type.Optional(
   Type.Array(Type.String({ minLength: 1 }), {
     description:
-      "Several native data paths for the single source, all read in order. Wins over path.",
+      "Several native data paths for the single source, all of them read. Wins over path.",
   }),
 );
 

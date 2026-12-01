@@ -2,6 +2,7 @@ import type { Source } from "../core/types.ts";
 import type { SessionReader } from "../core/session.ts";
 import { createSessionReader } from "../core/session.ts";
 import { statSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import type { SourceData } from "../core/errors.ts";
 import { SourcePathError, UnknownSourceError } from "../core/errors.ts";
 import { ClaudeSource } from "./claude.ts";
@@ -57,6 +58,36 @@ function overridePaths(options?: SourceOptionsInput): readonly (string | undefin
   return options?.paths?.length ? options.paths : [options?.path];
 }
 
+/**
+ * Drops repeats and, for directory sources, any entry inside another one, which every walk already
+ * covers. Without it a session under both would be read twice.
+ *
+ * @param name - Registered harness source name.
+ * @param paths - Caller's paths, in order.
+ * @returns {string[]} The paths to read, first occurrence kept.
+ */
+function distinctPaths(name: string, paths: readonly string[]): string[] {
+  const resolved = paths.map((path) => ({ path, full: resolve(path) }));
+  const unique = resolved.filter(
+    (entry, index) => resolved.findIndex((other) => other.full === entry.full) === index,
+  );
+  if (databaseSources.has(name)) return unique.map((entry) => entry.path);
+  return unique
+    .filter((entry) => !unique.some((other) => inside(entry.full, other.full)))
+    .map((entry) => entry.path);
+}
+
+/**
+ * Whether one resolved path sits below another.
+ * @param path - Candidate inner path.
+ * @param directory - Candidate outer directory.
+ * @returns {boolean} Whether `path` is strictly inside `directory`.
+ */
+function inside(path: string, directory: string): boolean {
+  const prefix = directory.endsWith(sep) ? directory : directory + sep;
+  return path !== directory && path.startsWith(prefix);
+}
+
 /** Adapters that walk a list of directories themselves, so their files sort as one archive. */
 const multiDirectorySources = new Set(["codex", "openclaw"]);
 
@@ -69,7 +100,7 @@ const multiDirectorySources = new Set(["codex", "openclaw"]);
  * @returns {Source} One adapter, or a merged one for several locations.
  */
 function sourceFor(name: string, factory: AdapterFactory, options?: SourceOptionsInput): Source {
-  const paths = options?.paths?.length ? [...new Set(options.paths)] : undefined;
+  const paths = options?.paths?.length ? distinctPaths(name, options.paths) : undefined;
   if (!paths) return factory(options);
   if (multiDirectorySources.has(name)) return factory({ paths });
   if (paths.length === 1) return factory({ path: paths[0] });

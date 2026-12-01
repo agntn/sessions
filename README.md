@@ -78,7 +78,7 @@ if (reader.available()) {
 }
 ```
 
-And you're off. Moved your archive? Pass `create("claude", { path: "/custom/claude/projects" })`. Spread over a few folders? `paths` reads them all, one after another. Mind the archive size, though. `list()` hauls every message into memory. For big ones, `listSourceSessions` and `readSourceSession` read a page at a time. Only after the newest messages? `readSourceSessionTail` skips the paging.
+And you're off. Moved your archive? Pass `create("claude", { path: "/custom/claude/projects" })`. Spread over a few folders? `paths` reads them all. Mind the archive size, though. `list()` hauls every message into memory. For big ones, `listSourceSessions` and `readSourceSession` read a page at a time. Only after the newest messages? `readSourceSessionTail` skips the paging.
 
 More in the [public exports](./src/index.ts), [window types](./src/tool-reader.ts), [session contract](./src/core/session.ts) and [message types](./src/core/types.ts).
 

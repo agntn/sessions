@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -8,6 +8,7 @@ import {
   create,
   createSource,
   has,
+  listSourceSessions,
   SourcePathError,
   sources,
   UnknownSourceError,
@@ -146,6 +147,35 @@ describe("public harness registry", () => {
     writeFileSync(join(customPath, "rollout-kept.jsonl"), line);
     expect(await texts(createSource(name, { path: customPath, paths: [] }))).toEqual(["kept"]);
   });
+
+  it("keeps a session whole when only one of its locations is recent", async () => {
+    customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+    const old = join(customPath, "old");
+    const recent = join(customPath, "recent");
+    mkdirSync(old);
+    mkdirSync(recent);
+    writeFileSync(join(old, "same.jsonl"), claudeUser("old part", 1));
+    utimesSync(join(old, "same.jsonl"), new Date(0), new Date(0));
+    writeFileSync(join(recent, "same.jsonl"), claudeUser("new part", 2));
+
+    const source = createSource("claude", { paths: [old, recent] });
+    const window = await listSourceSessions(source, 0, 10, {
+      since: Date.UTC(2026, 0, 1, 0, 0, 2),
+    });
+    expect(window.sessions.map((session) => session.messageCount)).toEqual([2]);
+  });
+
+  it.each(["claude", "codex"])(
+    "reads a %s directory nested in another listed one once",
+    async (name) => {
+      customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
+      const inner = join(customPath, "inner");
+      mkdirSync(inner);
+      const line = name === "claude" ? claudeUser("once", 0) : codexUser("once");
+      writeFileSync(join(inner, "rollout-once.jsonl"), line);
+      expect(await texts(createSource(name, { paths: [customPath, inner] }))).toEqual(["once"]);
+    },
+  );
 
   it("lets paths win over path", async () => {
     customPath = mkdtempSync(join(tmpdir(), "sessions-source-"));
