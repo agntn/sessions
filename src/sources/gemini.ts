@@ -10,7 +10,7 @@ import type {
   SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
-import { listedFiles } from "./files.ts";
+import { listedFiles, fileName } from "./files.ts";
 import { isRecord, parseJson, scalarText } from "./parsing.ts";
 
 interface ChatFile {
@@ -79,7 +79,7 @@ function parseGeminiBlocks(entry: Readonly<Record<string, unknown>>): Block[] {
 }
 
 function sessionIdFromPath(path: string): string {
-  return path.split("/").pop()?.replace(".json", "") || "";
+  return fileName(path).replace(".json", "");
 }
 
 /**

@@ -12,7 +12,7 @@ import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
 import type { Block, Message, Source, SourceFile, SourceReadOptions } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
-import { listedFiles } from "./files.ts";
+import { listedFiles, fileName } from "./files.ts";
 import {
   isRecord,
   jsonlLines,
@@ -187,7 +187,7 @@ function parsedTimestamp(
 }
 
 function sessionIdFromPath(path: string): string {
-  return extractSessionId(path.split("/").pop() || "");
+  return extractSessionId(fileName(path));
 }
 
 /** Chunk size for a header peek, so a foreign rollout costs one small read. */
