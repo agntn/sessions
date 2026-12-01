@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   allSources,
   create,
+  createSource,
   has,
   SourcePathError,
   sources,
@@ -40,6 +41,11 @@ describe("public harness registry", () => {
     expect(has("claude-mem")).toBe(false);
     expect(has("toString")).toBe(false);
     expect(() => create("toString")).toThrow(UnknownSourceError);
+  });
+
+  it("lists files only where one file holds one session", () => {
+    const listed = sources().filter((name) => createSource(name).files !== undefined);
+    expect(listed).toEqual(["claude", "codex", "gemini", "omp", "openclaw", "pi"]);
   });
 
   it("gives every harness its own fixture tests", () => {

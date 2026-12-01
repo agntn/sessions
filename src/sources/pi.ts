@@ -3,8 +3,16 @@ import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Participant, Source, SourceReadOptions } from "../core/types.ts";
+import type {
+  Block,
+  Message,
+  Participant,
+  Source,
+  SourceFile,
+  SourceReadOptions,
+} from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
+import { listedFiles } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 
 interface SessionFile {
@@ -195,6 +203,19 @@ function headerHolds(path: string, wanted: string): boolean {
 }
 
 /**
+ * The session a transcript's messages carry; a file that won't open keeps its stem.
+ * @param path - Transcript path.
+ * @returns {string} Its session id.
+ */
+function headerSession(path: string): string {
+  try {
+    return transcriptHeader(path).sessionId;
+  } catch {
+    return sessionIdFromPath(path);
+  }
+}
+
+/**
  * Keeps whole sessions that may have run under `cwd`. A header without one rules nothing out.
  * @param files - Transcripts in read order.
  * @param headerOf - The settled header of a transcript.
@@ -316,6 +337,14 @@ export class PiSource implements Source {
     const files = chosen.map((path) => ({ path, mtime: statSync(path).mtimeMs }));
     files.sort((left, right) => left.mtime - right.mtime);
     return files;
+  }
+
+  /**
+   * A subagent run can head its file with an id of its own, so each file's header gets peeked.
+   * @returns {Promise<SourceFile[]>} Transcripts, oldest write first.
+   */
+  files(): Promise<SourceFile[]> {
+    return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDir)], headerSession));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

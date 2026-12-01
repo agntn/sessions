@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync } from "node:fs";
@@ -234,5 +234,36 @@ describe("ClaudeSource", () => {
       "value",
     ]);
     expect(await texts()).toHaveLength(12);
+  });
+});
+
+describe("ClaudeSource files", () => {
+  it("lists each transcript with its size and write time, without opening it", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    const project = join(directory, "project");
+    mkdirSync(join(project, "nested"), { recursive: true });
+    const older = join(project, "older.jsonl");
+    const newer = join(project, "nested", "newer.jsonl");
+    writeFileSync(older, userLine("older"));
+    writeFileSync(newer, userLine("newer turn"));
+    writeFileSync(join(project, "notes.txt"), "not a session");
+    symlinkSync(join(project, "nested"), join(project, "folder.jsonl"));
+    symlinkSync(join(project, "gone"), join(project, "dangling.jsonl"));
+    utimesSync(older, 1_700_000_000, 1_700_000_000);
+    utimesSync(newer, 1_700_000_100, 1_700_000_100);
+    chmodSync(newer, 0o000);
+
+    const files = await new ClaudeSource(directory).files();
+    chmodSync(newer, 0o600);
+
+    expect(files).toEqual([
+      { path: older, sessionId: "older", size: userLine("older").length, mtime: 1_700_000_000_000 },
+      {
+        path: newer,
+        sessionId: "newer",
+        size: userLine("newer turn").length,
+        mtime: 1_700_000_100_000,
+      },
+    ]);
   });
 });

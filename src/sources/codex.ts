@@ -1,9 +1,18 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Source, SourceReadOptions } from "../core/types.ts";
+import type { Block, Message, Source, SourceFile, SourceReadOptions } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
+import { listedFiles } from "./files.ts";
 import {
   isRecord,
   jsonlLines,
@@ -374,16 +383,59 @@ function readJsonObject(path: string): Readonly<Record<string, unknown>> | undef
   }
 }
 
+/**
+ * A legacy JSON rollout's own id, or its file name when it has none.
+ * @param data - Parsed rollout.
+ * @param path - Rollout path.
+ * @returns {string} The session id.
+ */
+function jsonSessionId(data: Readonly<Record<string, unknown>>, path: string): string {
+  const session = isRecord(data.session) ? data.session : undefined;
+  return scalarText(session?.id) || sessionIdFromPath(path);
+}
+
 function jsonSessionInfo(
   data: Readonly<Record<string, unknown>>,
   file: SessionFile,
 ): JsonSessionInfo {
   const session = isRecord(data.session) ? data.session : undefined;
-  const id = scalarText(session?.id) || sessionIdFromPath(file.path);
+  const id = jsonSessionId(data, file.path);
   const timestampText = scalarText(session?.timestamp);
   const nativeTimestamp = timestampText ? new Date(timestampText).getTime() : Number.NaN;
   const timestamp = Number.isFinite(nativeTimestamp) ? nativeTimestamp : file.mtime;
   return { id, timestamp, timestampSource: Number.isFinite(nativeTimestamp) ? "session" : "file" };
+}
+
+/** A legacy rollout opens with a flat `session` object, which its first bytes usually hold. */
+const LEGACY_SESSION = /^\s*\{\s*"session"\s*:\s*(\{[^{}]*\})/u;
+
+/**
+ * The first bytes of a file, or nothing when it won't open.
+ * @param path - File to peek.
+ * @returns {string} Up to `PEEK_BYTES` of text.
+ */
+function fileHead(path: string): string {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const head = Buffer.alloc(PEEK_BYTES);
+      return head.toString("utf8", 0, readSync(fd, head));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * A legacy rollout's id from its first bytes; only an odd layout costs a full parse.
+ * @param path - Legacy JSON rollout.
+ * @returns {string} The id `read()` gives its messages.
+ */
+function legacySessionId(path: string): string {
+  const session = parseJsonRecord(LEGACY_SESSION.exec(fileHead(path))?.[1] ?? "");
+  return jsonSessionId(session ? { session } : (readJsonObject(path) ?? {}), path);
 }
 
 /**
@@ -470,6 +522,18 @@ export class CodexSource implements Source {
     files.sort((left, right) => left.mtime - right.mtime);
     const active = activeFiles(files, (file) => sessionIdFromPath(file.path), options?.activeSince);
     return options?.cwd ? filesInDirectory(active, options.cwd) : active;
+  }
+
+  /**
+   * A legacy JSON rollout keeps its id inside, so only those files get peeked.
+   * @returns {Promise<SourceFile[]>} Rollouts from every directory, oldest write first.
+   */
+  files(): Promise<SourceFile[]> {
+    const walked = this.sessionsDirs.flatMap((dir) => [...walkSessions(dir)]);
+    const formats = new Map(walked.map((file) => [file.path, file.format]));
+    const sessionOf = (path: string): string =>
+      formats.get(path) === "json" ? legacySessionId(path) : sessionIdFromPath(path);
+    return Promise.resolve(listedFiles([...formats.keys()], sessionOf));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

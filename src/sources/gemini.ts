@@ -7,8 +7,10 @@ import type {
   Message,
   Participant,
   Source,
+  SourceFile,
   SourceReadOptions,
 } from "../core/types.ts";
+import { listedFiles } from "./files.ts";
 import { isRecord, parseJson, scalarText } from "./parsing.ts";
 
 interface ChatFile {
@@ -94,19 +96,26 @@ function projectRoot(projectDir: string): Pick<ChatFile, "cwd"> {
   }
 }
 
-function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
+function* walkChatPaths(dir: string): Generator<{ project: string; path: string }> {
   if (!existsSync(dir)) return;
   for (const project of readdirSync(dir, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
     const chatsDir = join(dir, project.name, "chats");
     if (!existsSync(chatsDir)) continue;
-    const root = projectRoot(join(dir, project.name));
     for (const file of readdirSync(chatsDir, { withFileTypes: true })) {
-      if (!file.name.endsWith(".json")) continue;
-      if (sessionId && sessionIdFromPath(file.name) !== sessionId) continue;
-      const path = join(chatsDir, file.name);
-      yield { path, mtime: statSync(path).mtimeMs, ...root };
+      if (file.name.endsWith(".json"))
+        yield { project: join(dir, project.name), path: join(chatsDir, file.name) };
     }
+  }
+}
+
+function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
+  const roots = new Map<string, Pick<ChatFile, "cwd">>();
+  for (const { project, path } of walkChatPaths(dir)) {
+    if (sessionId && sessionIdFromPath(path) !== sessionId) continue;
+    const root = roots.get(project) ?? projectRoot(project);
+    roots.set(project, root);
+    yield { path, mtime: statSync(path).mtimeMs, ...root };
   }
 }
 
@@ -177,6 +186,11 @@ export class GeminiSource implements Source {
       const message = this.messageFromEntry(entry, sessionId, file);
       if (message) yield message;
     }
+  }
+
+  files(): Promise<SourceFile[]> {
+    const paths = [...walkChatPaths(this.geminiDir)].map((file) => file.path);
+    return Promise.resolve(listedFiles(paths, sessionIdFromPath));
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

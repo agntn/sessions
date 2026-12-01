@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vite-plus/test";
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OpenClawSource } from "../../src/sources/openclaw.ts";
@@ -476,5 +476,34 @@ describe("OpenClawSource error handling", () => {
     const fakePath = join(tmpdir(), `nonexistent-${Date.now()}-${Math.random()}`);
     const source = new OpenClawSource([fakePath]);
     expect(source.available()).toBe(false);
+  });
+});
+
+describe("OpenClawSource files", () => {
+  it("lists transcripts from every directory", async () => {
+    const second = mkdtempSync(join(tmpdir(), "memxa-test-"));
+    try {
+      writeJsonl("first.jsonl", [{ type: "session" }]);
+      writeFileSync(join(second, "second.jsonl"), "{}");
+      utimesSync(join(tempDir, "first.jsonl"), 1_700_000_100, 1_700_000_100);
+      utimesSync(join(second, "second.jsonl"), 1_700_000_000, 1_700_000_000);
+      const files = await new OpenClawSource([tempDir, second]).files();
+      expect(files).toEqual([
+        {
+          path: join(second, "second.jsonl"),
+          sessionId: "second",
+          size: 2,
+          mtime: 1_700_000_000_000,
+        },
+        {
+          path: join(tempDir, "first.jsonl"),
+          sessionId: "first",
+          size: JSON.stringify({ type: "session" }).length,
+          mtime: 1_700_000_100_000,
+        },
+      ]);
+    } finally {
+      rmSync(second, { recursive: true, force: true });
+    }
   });
 });

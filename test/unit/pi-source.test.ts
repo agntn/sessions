@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -323,5 +323,32 @@ describe("PiSource", () => {
 
     expect(await texts("wanted")).toEqual(["wanted turn"]);
     expect(await texts("child")).toEqual(["nested run"]);
+  });
+});
+
+describe("PiSource files", () => {
+  it("names a nested run by the session its header carries", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const project = join(directory, "--project--");
+    mkdirSync(join(project, "2026-09-04T10-00-00-000Z_parent", "run-0"), { recursive: true });
+    const header = (id: string): string => `${JSON.stringify({ type: "session", id })}\n`;
+    const parent = join(project, "2026-09-04T10-00-00-000Z_parent.jsonl");
+    const child = join(project, "2026-09-04T10-00-00-000Z_parent", "run-0", "session.jsonl");
+    writeFileSync(parent, header("parent"));
+    writeFileSync(child, header("child"));
+    utimesSync(child, 1_700_000_000, 1_700_000_000);
+    utimesSync(parent, 1_700_000_100, 1_700_000_100);
+
+    const files = await new PiSource(directory).files();
+
+    expect(files).toEqual([
+      { path: child, sessionId: "child", size: header("child").length, mtime: 1_700_000_000_000 },
+      {
+        path: parent,
+        sessionId: "parent",
+        size: header("parent").length,
+        mtime: 1_700_000_100_000,
+      },
+    ]);
   });
 });
