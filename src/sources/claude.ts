@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
 import type {
@@ -103,8 +104,9 @@ function sessionIdFromPath(path: string): string {
 
 /** Read size for the `cwd` scan. */
 const SCAN_BYTES = 1 << 20;
-/** The first `cwd` sits a few small records in, so one file's directory starts with less. */
-const PEEK_BYTES = 1 << 14;
+/** How far the first `cwd` may sit; the furthest in a real archive was 93 KB. */
+const PEEK_BYTES = 1 << 18;
+const CHUNK_BYTES = 1 << 14;
 const CWD_KEY = Buffer.from('"cwd"');
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
@@ -233,25 +235,26 @@ async function transcriptDirectories(
 }
 
 /**
- * The first directory a transcript names. Every entry carries one, so the scan stops early.
+ * The top-level `cwd` of the first record that has one; tool input can nest its own.
  * @param path - Transcript path.
- * @returns {Promise<string | undefined>} That `cwd`, or nothing when it can't tell.
+ * @returns {Promise<string | undefined>} That `cwd`, or nothing within {@link PEEK_BYTES}.
  */
 async function firstDirectory(path: string): Promise<string | undefined> {
-  const scan = new DirectoryScan();
   try {
     const handle = await open(path);
     try {
-      const chunk = Buffer.alloc(PEEK_BYTES);
-      for (
-        let read = await handle.read(chunk);
-        read.bytesRead > 0 && !scan.lost;
-        read = await handle.read(chunk)
-      ) {
-        scan.chunk = chunk.subarray(0, read.bytesRead);
-        scan.drain();
-        const [found] = scan.found;
-        if (found !== undefined) return found;
+      const decoder = new StringDecoder("utf8");
+      const chunk = Buffer.alloc(CHUNK_BYTES);
+      let pending = "";
+      for (let read = 0; read < PEEK_BYTES;) {
+        const { bytesRead } = await handle.read(chunk, 0, CHUNK_BYTES, read);
+        read += bytesRead;
+        const text =
+          pending + (bytesRead ? decoder.write(chunk.subarray(0, bytesRead)) : decoder.end());
+        const lines = text.split("\n");
+        pending = bytesRead ? (lines.pop() ?? "") : "";
+        const cwd = lines.map((line) => scalarText(parseJsonRecord(line)?.cwd)).find(Boolean);
+        if (cwd || !bytesRead) return cwd;
       }
     } finally {
       await handle.close();

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { lastSession, lastSessionPrompt } from "../../src/last-session.ts";
+import { ClaudeSource } from "../../src/sources/claude.ts";
+import * as registry from "../../src/sources/index.ts";
 
 let home: string;
 
@@ -56,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
 });
@@ -79,6 +82,50 @@ describe("lastSession", () => {
     gemini("chat", "/work/app", 2_000);
 
     expect(await lastSession("/work/app")).toMatchObject({ source: "gemini", sessionId: "chat" });
+  });
+
+  it("takes a Claude record's own cwd, not one nested in tool input", async () => {
+    write(
+      ".claude/projects/p/tool.jsonl",
+      [
+        {
+          type: "assistant",
+          message: { content: [{ type: "tool_use", input: { cwd: "/work/app" } }] },
+        },
+        { type: "user", cwd: "/work/other" },
+      ],
+      1_000,
+    );
+
+    expect(await lastSession("/work/app")).toBeUndefined();
+  });
+
+  it("stops looking for a Claude cwd after the first records", async () => {
+    const filler = { type: "mode", text: "x".repeat(1 << 18) };
+    write(".claude/projects/p/late.jsonl", [filler, { type: "user", cwd: "/work/app" }], 1_000);
+
+    expect(
+      await new ClaudeSource(join(home, ".claude/projects")).directory(
+        join(home, ".claude/projects/p/late.jsonl"),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("skips a source whose files() throws before it returns a promise", async () => {
+    pi("pi", "/work/app", 1_000);
+    const real = registry.createSource;
+    vi.spyOn(registry, "createSource").mockImplementation((name, options) => {
+      const source = real(name, options);
+      if (name !== "codex") return source;
+      return Object.assign(source, {
+        available: () => true,
+        files: () => {
+          throw new Error("EACCES");
+        },
+      });
+    });
+
+    expect((await lastSession("/work/app"))?.sessionId).toBe("pi");
   });
 
   it("passes over a newer session from a sibling directory", async () => {

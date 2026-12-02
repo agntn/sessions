@@ -40,6 +40,19 @@ function fileSources(names: readonly string[] | undefined): Source[] {
 }
 
 /**
+ * Runs a source call; an unreadable source, even one throwing synchronously, gives nothing.
+ * @param call - The call.
+ * @returns {Promise<T | undefined>} Its result.
+ */
+async function settle<T>(call: () => Promise<T> | undefined): Promise<T | undefined> {
+  try {
+    return await call();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Every session file of these harnesses, newest write first.
  * @param adapters - Sources with `files()`.
  * @returns {Promise<Candidate[]>} The files, each with its source.
@@ -47,7 +60,7 @@ function fileSources(names: readonly string[] | undefined): Source[] {
 async function newestFirst(adapters: readonly Readonly<Source>[]): Promise<Candidate[]> {
   const lists = await Promise.all(
     adapters.map(async (source) => {
-      const files = (await source.files?.().catch(() => [])) ?? [];
+      const files = (await settle(() => source.files?.())) ?? [];
       return files.map((file) => ({ file, source }));
     }),
   );
@@ -70,7 +83,7 @@ export async function lastSession(
   const prefix = directoryPrefix(cwd);
   for (const { file, source } of await newestFirst(fileSources(options.sources))) {
     if (file.sessionId === options.exclude) continue;
-    const directory = await source.directory?.(file.path);
+    const directory = await settle(() => source.directory?.(file.path));
     if (directory !== undefined && inDirectory(directory, prefix)) {
       return {
         source: source.name,
