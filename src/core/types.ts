@@ -69,7 +69,7 @@ export interface SourceReadOptions {
   readonly activeSince?: number;
   /** Absolute directory a listing keeps. Same deal: only whole sessions proven elsewhere go. */
   readonly cwd?: string;
-  /** Gets every native record, skipped ones too. Only Claude and Codex call it so far. */
+  /** Gets every native record, skipped ones too. Databases, Grok and Vibe never call it. */
   readonly onRecord?: (record: SourceRecord) => void;
 }
 
@@ -109,7 +109,7 @@ export interface SourceFile {
 export interface SourceResumeOptions {
   /** The `position` an earlier read of this file returned; omit it to read from the top. */
   readonly position?: string;
-  /** As {@link SourceReadOptions.onRecord}, for the records past the position. Claude and Codex. */
+  /** As {@link SourceReadOptions.onRecord}, for the records past the position. */
   readonly onRecord?: (record: SourceRecord) => void;
 }
 

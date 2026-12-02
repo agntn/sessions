@@ -137,6 +137,12 @@ function chatEntries(path: string): unknown[] | undefined {
   }
 }
 
+/** A chat file's entries, when the caller already parsed them, and the record hook. */
+interface ChatRead {
+  readonly entries?: readonly unknown[];
+  readonly onRecord?: SourceReadOptions["onRecord"];
+}
+
 function userBlocks(content: unknown): Block[] {
   return typeof content === "string" && content.length > 0 ? [{ type: "text", text: content }] : [];
 }
@@ -189,11 +195,21 @@ export class GeminiSource implements Source {
     };
   }
 
-  private *readFile(file: ChatFile, entries = chatEntries(file.path) ?? []): Generator<Message> {
+  private *readFile(
+    file: ChatFile,
+    { entries = chatEntries(file.path) ?? [], onRecord }: ChatRead = {},
+  ): Generator<Message> {
     const sessionId = sessionIdFromPath(file.path);
     for (const entry of entries) {
       if (!isRecord(entry)) continue;
       const message = this.messageFromEntry(entry, sessionId, file);
+      onRecord?.({
+        source: this.name,
+        sessionId,
+        file: file.path,
+        raw: entry,
+        ...(message && { message }),
+      });
       if (message) yield message;
     }
   }
@@ -201,7 +217,7 @@ export class GeminiSource implements Source {
   /**
    * Gemini rewrites a chat file whole, so its position counts entries.
    * @param path - Chat file from `files()`.
-   * @param options - Position from the last read; Gemini has no record hook yet.
+   * @param options - Position and record hook.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
   async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
@@ -212,7 +228,9 @@ export class GeminiSource implements Source {
       mtime: (await stat(path)).mtimeMs,
       ...projectRoot(dirname(dirname(path))),
     };
-    const messages = [...this.readFile(file, entries?.slice(start) ?? [])];
+    const messages = [
+      ...this.readFile(file, { entries: entries?.slice(start) ?? [], onRecord: options?.onRecord }),
+    ];
     return { messages, position, restarted };
   }
 
@@ -225,6 +243,6 @@ export class GeminiSource implements Source {
     const files = [...walkChatFiles(this.geminiDir, options?.sessionId || undefined)].sort(
       (left, right) => left.mtime - right.mtime,
     );
-    for (const file of files) yield* this.readFile(file);
+    for (const file of files) yield* this.readFile(file, { onRecord: options?.onRecord });
   }
 }

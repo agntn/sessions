@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import type { Message, SourceReadOptions } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 import { OmpSource } from "../../src/sources/omp.ts";
 import { PiSource } from "../../src/sources/pi.ts";
 import { listSourceSessions } from "../../src/tool-reader.ts";
@@ -500,6 +500,76 @@ describe("PiSource files", () => {
         size: header("parent").length,
         mtime: 1_700_000_100_000,
       },
+    ]);
+  });
+});
+
+describe("PiSource onRecord", () => {
+  it("hands over usage and compaction records it skips, each before its message", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const title = { type: "title", title: "Fix the discount" };
+    const header = { type: "session", id: "header-id", timestamp: "2026-09-04T10:00:00.000Z" };
+    const usage = { type: "usage", input: 40, output: 3 };
+    const reply = {
+      type: "message",
+      timestamp: "2026-09-04T10:00:01.000Z",
+      message: { role: "assistant", content: [{ type: "text", text: "On it." }] },
+    };
+    const compaction = { type: "compaction", summary: "earlier turns" };
+    const file = join(directory, "2026-09-04T10-00-00-000Z_file-stem.jsonl");
+    const lines = [title, header, usage, reply, compaction].map((entry) => JSON.stringify(entry));
+    writeFileSync(file, `${[...lines.slice(0, 2), "{broken", ...lines.slice(2)].join("\n")}\n`);
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new PiSource(directory).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const message = seen.find((entry) => !("raw" in entry));
+    const record = { source: "pi", sessionId: "header-id", file };
+    expect(seen).toEqual([
+      { ...record, raw: title },
+      { ...record, raw: header },
+      { ...record, raw: usage },
+      { ...record, raw: reply, message },
+      message,
+      { ...record, raw: compaction },
+    ]);
+    expect(message).toMatchObject({ role: "assistant", blocks: [{ text: "On it." }] });
+  });
+
+  it("hands over only the wanted session's records when a read names one", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-pi-"));
+    const transcript = (id: string): string =>
+      [
+        { type: "session", id },
+        { type: "usage", input: id.length },
+        { type: "message", message: { role: "user", content: id } },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n");
+    writeFileSync(join(directory, "2026-09-04T10-00-00-000Z_wanted.jsonl"), transcript("wanted"));
+    writeFileSync(
+      join(directory, "2026-09-04T10-00-00-000Z_wanted-run.jsonl"),
+      transcript("other"),
+    );
+
+    const seen: SourceRecord[] = [];
+    const texts: string[] = [];
+    for await (const message of new PiSource(directory).read({
+      sessionId: "wanted",
+      onRecord: (record) => seen.push(record),
+    })) {
+      texts.push(message.blocks[0]?.text ?? "");
+    }
+
+    expect(texts).toEqual(["wanted"]);
+    expect(seen.map((record) => [record.sessionId, record.raw.type])).toEqual([
+      ["wanted", "session"],
+      ["wanted", "usage"],
+      ["wanted", "message"],
     ]);
   });
 });

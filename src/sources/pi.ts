@@ -19,6 +19,8 @@ import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
+type RecordHook = SourceReadOptions["onRecord"];
+
 interface SessionFile {
   readonly path: string;
   readonly mtime: number;
@@ -267,6 +269,19 @@ function filesInDirectory(
   return files.filter((file) => kept.has(headerOf(file).sessionId));
 }
 
+/**
+ * Keeps a named read's hook off a foreign file's header and lines.
+ * @param onRecord - Caller's hook.
+ * @param wanted - Exact session id, or every record when omitted.
+ * @returns {RecordHook} The hook to call.
+ */
+function sessionRecords(onRecord: RecordHook, wanted: string | undefined): RecordHook {
+  if (!onRecord || wanted === undefined) return onRecord;
+  return (record) => {
+    if (record.sessionId === wanted) onRecord(record);
+  };
+}
+
 function* walkJsonl(dir: string): Generator<string> {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -354,28 +369,41 @@ export class PiSource implements Source {
   /**
    * Turns a transcript's lines into messages under the header they settle.
    * @param file - Transcript.
-   * @param state - The header an earlier read settled.
+   * @param options - Record hook and the header an earlier read settled.
+   * @param options.onRecord - Gets every native record.
+   * @param options.state - Saved state.
    * @returns {LineState & { header: () => TranscriptHeader | undefined }} The parser.
    */
   private lines(
     file: Readonly<SessionFile>,
-    state?: unknown,
+    { onRecord, state }: { readonly onRecord?: RecordHook; readonly state?: unknown } = {},
   ): LineState & { readonly header: () => TranscriptHeader | undefined } {
     const sessionId = savedText(state, "sessionId");
     let header: TranscriptHeader | undefined = sessionId
       ? { sessionId, cwd: savedText(state, "cwd") }
       : undefined;
+    let peeked: string | undefined;
     const take = (line: string): Message | undefined => {
       const entry = parseJsonRecord(line);
-      header = entry ? entryHeader(entry, header, file.path) : header;
-      return entry && header
-        ? this.nativeMessage(entry, { ...header, mtime: file.mtime })
-        : undefined;
+      if (!entry) return undefined;
+      header = entryHeader(entry, header, file.path);
+      const message = header && this.nativeMessage(entry, { ...header, mtime: file.mtime });
+      onRecord?.({
+        source: this.name,
+        sessionId: header?.sessionId ?? (peeked ??= headerSession(file.path)),
+        file: file.path,
+        raw: entry,
+        ...(message && { message }),
+      });
+      return message;
     };
     return { take, save: () => ({ ...header }), header: () => header };
   }
 
-  private async *readFile(file: SessionFile, wanted?: string): AsyncGenerator<Message> {
+  private async *readFile(
+    file: SessionFile,
+    { wanted, onRecord }: { readonly wanted?: string; readonly onRecord?: RecordHook },
+  ): AsyncGenerator<Message> {
     /**
      * The id lives in the `session` entry. It matches the file name of a
      * top-level session, while a subagent run sits under its parent's directory
@@ -384,7 +412,7 @@ export class PiSource implements Source {
      * header, so the file stem remains the fallback for headerless or truncated
      * transcripts.
      */
-    const lines = this.lines(file);
+    const lines = this.lines(file, { onRecord: sessionRecords(onRecord, wanted) });
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
       const message = lines.take(line);
       const header = lines.header();
@@ -396,14 +424,15 @@ export class PiSource implements Source {
   /**
    * Picks up a transcript under the header an earlier read settled.
    * @param path - Transcript from `files()`.
-   * @param options - Position from the last read; Pi has no record hook yet.
+   * @param options - Position and record hook.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
   async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
     const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
-      open: (state) => this.lines(file, state),
+      onRecord: options?.onRecord,
+      open: (state, onRecord) => this.lines(file, { onRecord, state }),
     });
   }
 
@@ -449,6 +478,6 @@ export class PiSource implements Source {
       options?.activeSince,
     );
     const files = options?.cwd ? filesInDirectory(active, headerOf, options.cwd) : active;
-    for (const file of files) yield* this.readFile(file, wanted);
+    for (const file of files) yield* this.readFile(file, { wanted, onRecord: options?.onRecord });
   }
 }
