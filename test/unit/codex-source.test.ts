@@ -1044,3 +1044,102 @@ describe("CodexSource onRecord", () => {
     ]);
   });
 });
+
+describe("CodexSource forks", () => {
+  const forkedAt = "2026-11-24T06:32:38.611Z";
+  const say = (ordinal: number, text: string) => ({
+    timestamp: forkedAt,
+    ordinal,
+    type: "event_msg",
+    payload: { type: "user_message", message: text },
+  });
+  const started = (ordinal: number, at: string) => ({
+    timestamp: forkedAt,
+    ordinal,
+    type: "event_msg",
+    payload: { type: "task_started", started_at: Math.floor(Date.parse(at) / 1000) },
+  });
+  const meta = (ordinal: number, payload: Readonly<Record<string, unknown>>) => ({
+    timestamp: forkedAt,
+    ordinal,
+    type: "session_meta",
+    payload: { timestamp: forkedAt, ...payload },
+  });
+  const file = "rollout-2026-11-24T07-32-38-child.jsonl";
+
+  it("skips the parent's history a spawned subagent starts with", async () => {
+    writeJsonl(file, [
+      meta(0, {
+        id: "child",
+        cwd: "/child",
+        forked_from_id: "parent",
+        source: { subagent: { thread_spawn: { parent_thread_id: "parent", depth: 1 } } },
+        subagent_history_start_ordinal: 4,
+      }),
+      meta(1, { id: "parent", cwd: "/parent" }),
+      started(2, "2026-11-23T19:32:48Z"),
+      say(3, "parent prompt"),
+      started(4, forkedAt),
+      say(5, "child prompt"),
+    ]);
+
+    const records: SourceRecord[] = [];
+    const messages = await collect(new CodexSource(tempDir), {
+      onRecord: (record) => records.push(record),
+    });
+
+    expect(messages.map((message) => message.blocks[0]?.text)).toEqual(["child prompt"]);
+    expect(messages[0]?.context).toEqual({ cwd: "/child" });
+    expect(records).toHaveLength(6);
+  });
+
+  it("ends the copy at the fork's own first turn when Codex records no ordinal", async () => {
+    const plain = (line: Readonly<Record<string, unknown>>) => {
+      const { ordinal: _, ...rest } = line;
+      return rest;
+    };
+    writeJsonl(
+      file,
+      [
+        meta(0, { id: "child", forked_from_id: "parent" }),
+        started(1, "2026-11-23T19:32:48Z"),
+        say(2, "parent prompt"),
+        started(3, forkedAt),
+        say(4, "child prompt"),
+      ].map(plain),
+    );
+
+    const messages = await collect(new CodexSource(tempDir));
+
+    expect(messages.map((message) => message.blocks[0]?.text)).toEqual(["child prompt"]);
+  });
+
+  it("still skips the copy when a resume starts inside it", async () => {
+    const lines = [
+      meta(0, { id: "child", forked_from_id: "parent", subagent_history_start_ordinal: 4 }),
+      meta(1, { id: "parent", forked_from_id: "grandparent", subagent_history_start_ordinal: 9 }),
+      say(2, "parent prompt"),
+    ];
+    const path = join(tempDir, file);
+    const write = (records: readonly unknown[]) =>
+      writeFileSync(path, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+    write(lines);
+    const source = new CodexSource(tempDir);
+    const first = await source.resume(path);
+
+    write([...lines, say(3, "parent again"), started(4, forkedAt), say(5, "child")]);
+    const next = await source.resume(path, { position: first.position });
+
+    expect(first.messages).toEqual([]);
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["child"]);
+  });
+
+  it("keeps every message of a rollout that was not forked", async () => {
+    writeJsonl(file, [meta(0, { id: "child" }), say(1, "one"), say(2, "two")]);
+
+    const messages = await collect(new CodexSource(tempDir));
+
+    expect(messages.map((message) => message.blocks[0]?.text)).toEqual(["one", "two"]);
+  });
+});
