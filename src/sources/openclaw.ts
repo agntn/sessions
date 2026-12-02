@@ -17,6 +17,8 @@ import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
+type RecordHook = SourceReadOptions["onRecord"];
+
 const RE_DISCORD_DM = /^\[Discord (\S+) user id:(\d+)/;
 const RE_DISCORD_GUILD = /^\[Discord Guild #(\S+) channel id:(\d+)[^\]]*\] (.+?)(?:: | \()/;
 const RE_DISCORD_FROM = /\[from: (.+?) \((\d+)\)\]/;
@@ -292,21 +294,25 @@ export class OpenClawSource implements Source {
   /**
    * Turns a transcript's lines into messages, carrying the session header and context.
    * @param file - Transcript.
-   * @param state - What an earlier read ended on.
+   * @param options - Record hook and what an earlier read ended on.
+   * @param options.onRecord - Gets every native record.
+   * @param options.state - Saved state.
    * @returns {LineState} The parser.
    */
-  private lines(file: Readonly<SessionFile>, state?: unknown): LineState {
+  private lines(
+    file: Readonly<SessionFile>,
+    { onRecord, state }: { readonly onRecord?: RecordHook; readonly state?: unknown } = {},
+  ): LineState {
     const sessionId = sessionIdFromPath(file.path);
     let sessionTimestamp = savedText(state, "sessionTimestamp") ?? "";
     let cwd = savedText(state, "cwd");
     let sessionContext = savedContext(state);
-    const take = (line: string): Message | undefined => {
-      const entry = parseJsonRecord(line);
-      if (entry?.type === "session") {
+    const parse = (entry: Readonly<Record<string, unknown>>): Message | undefined => {
+      if (entry.type === "session") {
         sessionTimestamp = scalarText(entry.timestamp) ?? sessionTimestamp;
         cwd = scalarText(entry.cwd) || cwd;
       }
-      if (entry?.type !== "message") return undefined;
+      if (entry.type !== "message") return undefined;
       const normalized = this.normalizeEntry(
         entry,
         sessionId,
@@ -319,11 +325,24 @@ export class OpenClawSource implements Source {
       const { message } = normalized;
       return cwd ? { ...message, context: { ...message.context, cwd } } : message;
     };
+    const take = (line: string): Message | undefined => {
+      const entry = parseJsonRecord(line);
+      if (!entry) return undefined;
+      const message = parse(entry);
+      onRecord?.({
+        source: this.name,
+        sessionId,
+        file: file.path,
+        raw: entry,
+        ...(message && { message }),
+      });
+      return message;
+    };
     return { take, save: () => ({ sessionTimestamp, cwd, sessionContext }) };
   }
 
-  private async *readFile(file: SessionFile): AsyncGenerator<Message> {
-    const lines = this.lines(file);
+  private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
+    const lines = this.lines(file, { onRecord });
     for await (const line of jsonlLines(file.path)) {
       const message = lines.take(line);
       if (message) yield message;
@@ -333,14 +352,15 @@ export class OpenClawSource implements Source {
   /**
    * Picks up a transcript with the session context an earlier read settled.
    * @param path - Transcript from `files()`.
-   * @param options - Position from the last read; OpenClaw has no record hook yet.
+   * @param options - Position and record hook.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
   async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
     const file = { path, mtime: (await stat(path)).mtimeMs };
     return resumeLines(path, {
       position: options?.position,
-      open: (state) => this.lines(file, state),
+      onRecord: options?.onRecord,
+      open: (state, onRecord) => this.lines(file, { onRecord, state }),
     });
   }
 
@@ -354,6 +374,6 @@ export class OpenClawSource implements Source {
       files.push({ path, mtime: statSync(path).mtimeMs });
     }
     files.sort((left, right) => left.mtime - right.mtime);
-    for (const file of files) yield* this.readFile(file);
+    for (const file of files) yield* this.readFile(file, options?.onRecord);
   }
 }

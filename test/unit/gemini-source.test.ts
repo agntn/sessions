@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GeminiSource } from "../../src/sources/gemini.ts";
 import { osUser } from "../../src/core/env.ts";
-import type { Message, SourceReadOptions } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 
 let tempDir: string;
 
@@ -372,5 +372,29 @@ describe("GeminiSource files", () => {
         mtime: 1_700_000_200_000,
       },
     ]);
+  });
+});
+
+describe("GeminiSource onRecord", () => {
+  it("hands over info entries it skips, each before its message", async () => {
+    const info = { type: "info", content: "Switched model" };
+    const reply = { type: "gemini", timestamp: "2026-03-10T10:00:01Z", content: "hello" };
+    writeChat("project", "chat.json", { messages: [info, reply] });
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new GeminiSource(tempDir).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const message = seen.find((entry) => !("raw" in entry));
+    const record = {
+      source: "gemini",
+      sessionId: "chat",
+      file: join(tempDir, "project", "chats", "chat.json"),
+    };
+    expect(seen).toEqual([{ ...record, raw: info }, { ...record, raw: reply, message }, message]);
+    expect(message).toMatchObject({ role: "assistant", blocks: [{ text: "hello" }] });
   });
 });

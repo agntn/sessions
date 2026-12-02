@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync, symlinkSync, utimesSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OpenClawSource } from "../../src/sources/openclaw.ts";
-import type { Message, SourceReadOptions } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 
 let tempDir: string;
 
@@ -505,5 +505,35 @@ describe("OpenClawSource files", () => {
     } finally {
       rmSync(second, { recursive: true, force: true });
     }
+  });
+});
+
+describe("OpenClawSource onRecord", () => {
+  it("hands over the session header and every skipped record before each message", async () => {
+    const header = { type: "session", timestamp: "2026-03-10T10:00:00Z", cwd: "/work" };
+    const change = { type: "model_change", model: "gpt" };
+    const reply = {
+      type: "message",
+      timestamp: "2026-03-10T10:00:01Z",
+      message: { role: "assistant", content: [{ type: "text", text: "hey" }] },
+    };
+    writeJsonl("chat.jsonl", [header, change, reply]);
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new OpenClawSource([tempDir]).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const message = seen.find((entry) => !("raw" in entry));
+    const record = { source: "openclaw", sessionId: "chat", file: join(tempDir, "chat.jsonl") };
+    expect(seen).toEqual([
+      { ...record, raw: header },
+      { ...record, raw: change },
+      { ...record, raw: reply, message },
+      message,
+    ]);
+    expect(message).toMatchObject({ role: "assistant", context: { cwd: "/work" } });
   });
 });

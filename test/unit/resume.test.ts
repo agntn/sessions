@@ -202,6 +202,22 @@ describe.each(fixtures)("$name resume", ({ source, file, records }) => {
     expect(read?.messages).toEqual(await readAll(reader));
   });
 
+  it("hands the hook only the records past the position", async () => {
+    const base = root();
+    const path = write(base, 2);
+    const reader = source(base);
+    const first = await reader.resume?.(path);
+
+    appendFileSync(path, jsonl(records.slice(2)));
+    const seen: unknown[] = [];
+    await reader.resume?.(path, {
+      position: first?.position,
+      onRecord: (record) => seen.push(record.raw),
+    });
+
+    expect(seen).toEqual(records.slice(2));
+  });
+
   it("starts over from a position it never gave", async () => {
     const base = root();
     const path = write(base, records.length);
