@@ -1,0 +1,116 @@
+/** The newest session file that ran in a directory, found by file time instead of a full scan. */
+
+import { assertDirectory, directoryPrefix, inDirectory } from "./core/cwd.ts";
+import { quoted } from "./core/text.ts";
+import type { Source, SourceFile } from "./core/types.ts";
+import { createSource, sources } from "./sources/index.ts";
+
+/** Where and when a directory last had a session. */
+export interface LastSession {
+  readonly source: string;
+  readonly sessionId: string;
+  /** Epoch milliseconds of the file's last write. */
+  readonly updatedAt: number;
+  readonly cwd: string;
+}
+
+/** How {@link lastSession} looks. */
+export interface LastSessionOptions {
+  /** The session asking, so it doesn't find itself. */
+  readonly exclude?: string;
+  /** Harnesses to look in. Defaults to every one that keeps a file per session. */
+  readonly sources?: readonly string[];
+}
+
+/** A file and the adapter that reads its directory. */
+interface Candidate {
+  readonly file: SourceFile;
+  readonly source: Source;
+}
+
+/**
+ * Adapters that can name a file's directory, for the harnesses asked about.
+ * @param names - Harness names, or undefined for all.
+ * @returns {Source[]} The available ones with `files()` and `directory()`.
+ */
+function fileSources(names: readonly string[] | undefined): Source[] {
+  return (names ?? sources())
+    .map((name) => createSource(name))
+    .filter((source) => source.files && source.directory && source.available());
+}
+
+/**
+ * Every session file of these harnesses, newest write first.
+ * @param adapters - Sources with `files()`.
+ * @returns {Promise<Candidate[]>} The files, each with its source.
+ */
+async function newestFirst(adapters: readonly Readonly<Source>[]): Promise<Candidate[]> {
+  const lists = await Promise.all(
+    adapters.map(async (source) => {
+      const files = (await source.files?.().catch(() => [])) ?? [];
+      return files.map((file) => ({ file, source }));
+    }),
+  );
+  return lists.flat().toSorted((left, right) => right.file.mtime - left.file.mtime);
+}
+
+/**
+ * The newest session that ran in `cwd` or below, judged by file time and each file's first records.
+ * Database harnesses keep no file per session, so they aren't looked at.
+ * @param cwd - Absolute directory.
+ * @param options - Session to skip and harnesses to look in.
+ * @returns {Promise<LastSession | undefined>} The session, or nothing when none ran there.
+ * @throws {RangeError} When `cwd` isn't absolute.
+ */
+export async function lastSession(
+  cwd: string,
+  options: Readonly<LastSessionOptions> = {},
+): Promise<LastSession | undefined> {
+  assertDirectory(cwd);
+  const prefix = directoryPrefix(cwd);
+  for (const { file, source } of await newestFirst(fileSources(options.sources))) {
+    if (file.sessionId === options.exclude) continue;
+    const directory = await source.directory?.(file.path);
+    if (directory !== undefined && inDirectory(directory, prefix)) {
+      return {
+        source: source.name,
+        sessionId: file.sessionId,
+        updatedAt: file.mtime,
+        cwd: directory,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Quotes file text for the prompt; angle brackets escape too, so it can't close the section tag.
+ * @param value - A session id or directory from a session file.
+ * @returns {string} A one-line JSON string literal.
+ */
+function promptText(value: string): string {
+  return quoted(value)
+    .replaceAll("<", String.raw`\u003c`)
+    .replaceAll(">", String.raw`\u003e`);
+}
+
+/**
+ * A prompt section naming the session, quoted, since its id and directory come from the file.
+ * @param session - What {@link lastSession} found.
+ * @param cwd - The directory the agent runs in now.
+ * @returns {string} Lines for the system prompt.
+ */
+export function lastSessionPrompt(session: Readonly<LastSession>, cwd: string): string {
+  const lines = [
+    `Harness: ${session.source}`,
+    `Session id: ${promptText(session.sessionId)}`,
+    `Last active: ${new Date(session.updatedAt).toISOString()}`,
+  ];
+  if (directoryPrefix(session.cwd) !== directoryPrefix(cwd)) {
+    lines.push(`Directory: ${promptText(session.cwd)}`);
+  }
+  lines.push(
+    "Read it with sessions_read: the harness is its source, fromEnd for the latest turns.",
+  );
+  return lines.join("\n");
+}

@@ -464,6 +464,19 @@ export class PiSource implements Source {
     return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDir)], headerSession));
   }
 
+  /**
+   * Only the header names a directory, so a file without one has none.
+   * @param path - Transcript from `files()`.
+   * @returns {Promise<string | undefined>} The header's `cwd`.
+   */
+  directory(path: string): Promise<string | undefined> {
+    try {
+      return Promise.resolve(transcriptHeader(path).cwd);
+    } catch {
+      return Promise.resolve(undefined);
+    }
+  }
+
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
     const wanted = options?.sessionId || undefined;
     const headers = new Map<string, TranscriptHeader>();

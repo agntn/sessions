@@ -103,6 +103,8 @@ function sessionIdFromPath(path: string): string {
 
 /** Read size for the `cwd` scan. */
 const SCAN_BYTES = 1 << 20;
+/** The first `cwd` sits a few small records in, so one file's directory starts with less. */
+const PEEK_BYTES = 1 << 14;
 const CWD_KEY = Buffer.from('"cwd"');
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
@@ -228,6 +230,36 @@ async function transcriptDirectories(
     return undefined;
   }
   return scan.lost ? undefined : scan.found;
+}
+
+/**
+ * The first directory a transcript names. Every entry carries one, so the scan stops early.
+ * @param path - Transcript path.
+ * @returns {Promise<string | undefined>} That `cwd`, or nothing when it can't tell.
+ */
+async function firstDirectory(path: string): Promise<string | undefined> {
+  const scan = new DirectoryScan();
+  try {
+    const handle = await open(path);
+    try {
+      const chunk = Buffer.alloc(PEEK_BYTES);
+      for (
+        let read = await handle.read(chunk);
+        read.bytesRead > 0 && !scan.lost;
+        read = await handle.read(chunk)
+      ) {
+        scan.chunk = chunk.subarray(0, read.bytesRead);
+        scan.drain();
+        const [found] = scan.found;
+        if (found !== undefined) return found;
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -376,6 +408,10 @@ export class ClaudeSource implements Source {
 
   files(): Promise<SourceFile[]> {
     return Promise.resolve(listedFiles([...walkJsonl(this.projectsDir)], sessionIdFromPath));
+  }
+
+  directory(path: string): Promise<string | undefined> {
+    return firstDirectory(path);
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

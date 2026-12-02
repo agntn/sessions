@@ -66,8 +66,9 @@ async function loadExtension(): Promise<CapturedRuntime> {
     registerTool(definition: NamedTool) {
       tools.set(definition.name, definition);
     },
+    on() {},
   };
-  await sessionsExtension(pi as ExtensionAPI);
+  await sessionsExtension(pi as unknown as ExtensionAPI);
   return runtime;
 }
 
