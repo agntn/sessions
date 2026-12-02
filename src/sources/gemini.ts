@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -93,33 +94,57 @@ function sessionIdFromPath(path: string): string {
  */
 function projectRoot(projectDir: string): Pick<ChatFile, "cwd"> {
   try {
-    const cwd = readFileSync(join(projectDir, ".project_root"), "utf-8");
+    const cwd = readFileSync(join(projectDir, ".project_root"), "utf-8").trim();
     return cwd ? { cwd } : {};
   } catch {
     return {};
   }
 }
 
-function* walkChatPaths(dir: string): Generator<{ project: string; path: string }> {
+interface ProjectDir {
+  readonly path: string;
+  readonly root: Pick<ChatFile, "cwd">;
+}
+
+/**
+ * Hashed folders Gemini CLI copied to a named one and never removed.
+ * @param dir - `~/.gemini/tmp`.
+ * @param projects - Its folders.
+ * @returns {Map<string, string>} Each hashed folder mapped to its named copy.
+ */
+function migratedFolders(dir: string, projects: readonly ProjectDir[]): Map<string, string> {
+  const copies = new Map<string, string>();
+  for (const { path, root } of projects) {
+    if (!root.cwd) continue;
+    const hashed = join(dir, createHash("sha256").update(root.cwd).digest("hex"));
+    if (hashed !== path) copies.set(hashed, path);
+  }
+  return copies;
+}
+
+function* walkChatPaths(dir: string): Generator<{ project: ProjectDir; path: string }> {
   if (!existsSync(dir)) return;
-  for (const project of readdirSync(dir, { withFileTypes: true })) {
-    if (!project.isDirectory()) continue;
-    const chatsDir = join(dir, project.name, "chats");
+  const projects = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(dir, entry.name))
+    .map((path) => ({ path, root: projectRoot(path) }));
+  const migrated = migratedFolders(dir, projects);
+  for (const project of projects) {
+    const chatsDir = join(project.path, "chats");
     if (!existsSync(chatsDir)) continue;
+    const copy = migrated.get(project.path);
     for (const file of readdirSync(chatsDir, { withFileTypes: true })) {
-      if (file.name.endsWith(".json"))
-        yield { project: join(dir, project.name), path: join(chatsDir, file.name) };
+      if (!file.name.endsWith(".json")) continue;
+      if (copy && existsSync(join(copy, "chats", file.name))) continue;
+      yield { project, path: join(chatsDir, file.name) };
     }
   }
 }
 
 function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
-  const roots = new Map<string, Pick<ChatFile, "cwd">>();
   for (const { project, path } of walkChatPaths(dir)) {
     if (sessionId && sessionIdFromPath(path) !== sessionId) continue;
-    const root = roots.get(project) ?? projectRoot(project);
-    roots.set(project, root);
-    yield { path, mtime: statSync(path).mtimeMs, ...root };
+    yield { path, mtime: statSync(path).mtimeMs, ...project.root };
   }
 }
 

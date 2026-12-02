@@ -8,6 +8,7 @@ import {
   symlinkSync,
   utimesSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GeminiSource } from "../../src/sources/gemini.ts";
@@ -372,6 +373,63 @@ describe("GeminiSource files", () => {
         mtime: 1_700_000_200_000,
       },
     ]);
+  });
+});
+
+describe("GeminiSource storage migration", () => {
+  const project = "/work/app";
+  const hashed = createHash("sha256").update(project).digest("hex");
+  const chat = {
+    messages: [
+      { type: "user", timestamp: "2026-03-10T10:00:00Z", content: "hi" },
+      { type: "gemini", timestamp: "2026-03-10T10:00:01Z", content: "hello" },
+    ],
+  };
+
+  /* What Gemini CLI's migration leaves: the hashed folder and its named copy. */
+  function migrate(): void {
+    writeChat(hashed, "session-abc.json", chat);
+    writeChat("app", "session-abc.json", chat);
+    writeFileSync(join(tempDir, "app", ".project_root"), project);
+  }
+
+  it("reads a migrated chat once, from the folder that knows its cwd", async () => {
+    migrate();
+    const source = new GeminiSource(tempDir);
+
+    const msgs = await collect(source);
+    expect(msgs.map((m) => m.blocks[0].text)).toEqual(["hi", "hello"]);
+    expect(msgs.every((m) => m.context?.cwd === project)).toBe(true);
+    expect(await collect(source, { sessionId: "session-abc" })).toHaveLength(2);
+    expect((await source.files()).map((file) => file.path)).toEqual([
+      join(tempDir, "app", "chats", "session-abc.json"),
+    ]);
+  });
+
+  it("keeps a hashed chat the named folder never got", async () => {
+    migrate();
+    writeChat(hashed, "session-old.json", chat);
+
+    const files = await new GeminiSource(tempDir).files();
+    expect(files.map((file) => file.sessionId).sort()).toEqual(["session-abc", "session-old"]);
+  });
+
+  it("matches a project root written with a trailing newline", async () => {
+    migrate();
+    writeFileSync(join(tempDir, "app", ".project_root"), `${project}\n`);
+    const source = new GeminiSource(tempDir);
+
+    expect(await source.files()).toHaveLength(1);
+    expect((await collect(source)).map((m) => m.context?.cwd)).toEqual([project, project]);
+  });
+
+  it("keeps a hashed folder no sibling claims", async () => {
+    writeChat(hashed, "session-abc.json", chat);
+    writeFileSync(join(tempDir, hashed, ".project_root"), project);
+    writeChat("other", "session-abc.json", chat);
+    writeFileSync(join(tempDir, "other", ".project_root"), "/work/other");
+
+    expect(await new GeminiSource(tempDir).files()).toHaveLength(2);
   });
 });
 
