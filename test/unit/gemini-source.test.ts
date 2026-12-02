@@ -417,8 +417,10 @@ describe("GeminiSource storage migration", () => {
   it("matches a project root written with a trailing newline", async () => {
     migrate();
     writeFileSync(join(tempDir, "app", ".project_root"), `${project}\n`);
+    const source = new GeminiSource(tempDir);
 
-    expect(await new GeminiSource(tempDir).files()).toHaveLength(1);
+    expect(await source.files()).toHaveLength(1);
+    expect((await collect(source)).map((m) => m.context?.cwd)).toEqual([project, project]);
   });
 
   it("keeps a hashed folder no sibling claims", async () => {

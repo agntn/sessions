@@ -94,7 +94,7 @@ function sessionIdFromPath(path: string): string {
  */
 function projectRoot(projectDir: string): Pick<ChatFile, "cwd"> {
   try {
-    const cwd = readFileSync(join(projectDir, ".project_root"), "utf-8");
+    const cwd = readFileSync(join(projectDir, ".project_root"), "utf-8").trim();
     return cwd ? { cwd } : {};
   } catch {
     return {};
@@ -116,7 +116,7 @@ function migratedFolders(dir: string, projects: readonly ProjectDir[]): Map<stri
   const copies = new Map<string, string>();
   for (const { path, root } of projects) {
     if (!root.cwd) continue;
-    const hashed = join(dir, createHash("sha256").update(root.cwd.trim()).digest("hex"));
+    const hashed = join(dir, createHash("sha256").update(root.cwd).digest("hex"));
     if (hashed !== path) copies.set(hashed, path);
   }
   return copies;
