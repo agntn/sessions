@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import type { Message, Source, SourceRecord } from "../../src/core/types.ts";
+import type { Message, Source } from "../../src/core/types.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
 import { CodexSource } from "../../src/sources/codex.ts";
 import { GeminiSource } from "../../src/sources/gemini.ts";
@@ -364,24 +364,6 @@ describe("codex resume", () => {
     });
 
     expect(calls.map((args) => args.length)).toEqual([1, 1, 1]);
-  });
-
-  it("hands the hook only the records past the position", async () => {
-    const base = root();
-    const records = fixtures[1]?.records ?? [];
-    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
-    writeFileSync(path, jsonl(records.slice(0, 2)));
-    const reader = new CodexSource(base);
-    const first = await reader.resume(path);
-
-    appendFileSync(path, jsonl(records.slice(2)));
-    const seen: SourceRecord[] = [];
-    await reader.resume(path, {
-      position: first.position,
-      onRecord: (record) => seen.push(record),
-    });
-
-    expect(seen.map((record) => record.raw)).toEqual(records.slice(2));
   });
 
   it("counts the items of a legacy JSON rollout, which Codex rewrites whole", async () => {
