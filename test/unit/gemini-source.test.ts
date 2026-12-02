@@ -414,6 +414,13 @@ describe("GeminiSource storage migration", () => {
     expect(files.map((file) => file.sessionId).sort()).toEqual(["session-abc", "session-old"]);
   });
 
+  it("matches a project root written with a trailing newline", async () => {
+    migrate();
+    writeFileSync(join(tempDir, "app", ".project_root"), `${project}\n`);
+
+    expect(await new GeminiSource(tempDir).files()).toHaveLength(1);
+  });
+
   it("keeps a hashed folder no sibling claims", async () => {
     writeChat(hashed, "session-abc.json", chat);
     writeFileSync(join(tempDir, hashed, ".project_root"), project);
