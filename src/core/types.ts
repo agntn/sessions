@@ -129,6 +129,19 @@ export interface SessionTimeRange {
   readonly until?: number;
 }
 
+/** What a session read keeps. Fields AND together. */
+export interface SessionReadFilter extends SessionTimeRange {
+  readonly roles?: readonly Message["role"][];
+  /** Block types such as `text` or `tool_result`. */
+  readonly blockTypes?: readonly string[];
+  /** Only results marked `isError: true`. No status isn't a failure. */
+  readonly errorsOnly?: boolean;
+  /** Calls to these tools, plus their results. */
+  readonly toolNames?: readonly string[];
+  /** Calls whose input holds this exact text, plus their results. */
+  readonly toolInputContains?: string;
+}
+
 /** Which sessions a listing keeps: last activity bounds and, optionally, a working directory. */
 export interface SessionListFilter extends SessionTimeRange {
   /** Absolute directory a session ran in or below. A session without one never matches. */

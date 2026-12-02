@@ -9,6 +9,7 @@ import {
   MAX_MESSAGE_LIMIT,
   MAX_OUTPUT_CHARS,
   MAX_SESSION_LIMIT,
+  MAX_FILTER_VALUES,
   MAX_SOURCES,
   MIN_OUTPUT_CHARS,
 } from "./limits.ts";
@@ -162,6 +163,7 @@ export const readTool = defineTool({
     "Get the exact session id from sessions_list.",
     "Set maxChars for the host's output budget and reuse the exact returned position to continue.",
     "Set fromEnd to catch up on the newest messages without counting the session first.",
+    "Filter by roles, blockTypes, errorsOnly, toolNames or toolInputContains to skip bodies you don't need. Set countOnly to see where matches sit first.",
     "Sources without a native exact session filter still scan their archive for each call.",
   ],
   effect: "read",
@@ -186,6 +188,46 @@ export const readTool = defineTool({
         Type.Boolean({
           description:
             "Read the last limit matching messages, oldest first, under their original indices. Time bounds apply first. Cannot be combined with offset or position.",
+        }),
+      ),
+      roles: Type.Optional(
+        Type.Array(Type.Enum(["user", "assistant", "tool"]), {
+          description:
+            "Keep only messages with these roles. A user message can still carry tool results and injected context.",
+          maxItems: 3,
+        }),
+      ),
+      blockTypes: Type.Optional(
+        Type.Array(Type.String({ minLength: 1 }), {
+          description:
+            "Keep only these block types, such as text, thinking, tool_call, tool_result or stop. A message left with none drops out.",
+          maxItems: MAX_FILTER_VALUES,
+        }),
+      ),
+      errorsOnly: Type.Optional(
+        Type.Boolean({
+          description:
+            "Keep only tool_result blocks the harness marked isError=true. A result with no recorded status is not a failure.",
+        }),
+      ),
+      toolNames: Type.Optional(
+        Type.Array(Type.String({ minLength: 1 }), {
+          description:
+            "Keep only tool_call blocks for these exact tool names, plus the tool_result blocks that answer them.",
+          maxItems: MAX_FILTER_VALUES,
+        }),
+      ),
+      toolInputContains: Type.Optional(
+        Type.String({
+          description:
+            "Keep only tool_call blocks whose serialized input holds this exact, case-sensitive text, plus the tool_result blocks that answer them.",
+          minLength: 1,
+        }),
+      ),
+      countOnly: Type.Optional(
+        Type.Boolean({
+          description:
+            "List each matching message's header and the original indices of its matching blocks, without their content.",
         }),
       ),
       knownToolResults: Type.Optional(

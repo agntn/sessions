@@ -14,6 +14,7 @@ export type {
   SourceResumeOptions,
   SourceRecord,
   SessionListFilter,
+  SessionReadFilter,
   SourceSessionSummary,
   SourceSummaryWindow,
   SessionTimeRange,
