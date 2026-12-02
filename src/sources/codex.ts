@@ -344,6 +344,18 @@ class MirrorTracker {
   }
 }
 
+/**
+ * A copy an earlier read saved.
+ * @param value - Saved state.
+ * @returns {Copy | undefined} The copy, if one was still playing back.
+ */
+function savedCopy(value: unknown): Copy | undefined {
+  if (!isRecord(value)) return undefined;
+  const { until, since } = value;
+  if (typeof until === "number") return typeof since === "number" ? { until, since } : { until };
+  return typeof since === "number" ? { since } : undefined;
+}
+
 /** The rollout a {@link JsonlNormalizer} reads, and where an earlier read left it. */
 interface NormalizerRollout {
   readonly sessionId: string;
@@ -352,8 +364,75 @@ interface NormalizerRollout {
   readonly state?: unknown;
 }
 
+/**
+ * The parent's history a forked or spawned rollout starts with, which Codex copies in and stamps
+ * with the fork's time.
+ */
+interface Copy {
+  /** The first ordinal the rollout wrote itself, when Codex records it. */
+  readonly until?: number;
+  /** When the rollout began, in milliseconds: its own first turn starts no earlier. */
+  readonly since?: number;
+}
+
+/**
+ * The copy a rollout's first `session_meta` announces, if it is a fork or a spawned subagent.
+ * @param payload - The first `session_meta` payload.
+ * @param written - The record's own timestamp, for a payload without one.
+ * @returns {Copy | undefined} Where the copy ends.
+ */
+function copyOf(payload: Readonly<Record<string, unknown>>, written: unknown): Copy | undefined {
+  const forked = typeof payload.forked_from_id === "string" && payload.forked_from_id !== "";
+  const spawned = isRecord(payload.source) && payload.source.subagent !== undefined;
+  if (!forked && !spawned) return undefined;
+  const until = payload.subagent_history_start_ordinal;
+  const since = Date.parse(String(payload.timestamp ?? written));
+  if (typeof until === "number") return Number.isFinite(since) ? { until, since } : { until };
+  return Number.isFinite(since) ? { since } : undefined;
+}
+
+/**
+ * When a turn started, in milliseconds. `started_at` counts whole seconds, so a copied parent
+ * turn begun earlier in the fork's second would tie with it; Codex's `turn_id` is a UUIDv7, whose
+ * first 48 bits carry the same moment in milliseconds. Without one the tie stays: a strict
+ * comparison would drop a child turn begun in the fork's second instead.
+ * @param payload - A `task_started` payload.
+ * @returns {{ at: number; exact: boolean } | undefined} The start, and whether it has milliseconds.
+ */
+function turnStart(
+  payload: Readonly<Record<string, unknown>>,
+): { at: number; exact: boolean } | undefined {
+  const id = typeof payload.turn_id === "string" ? payload.turn_id : "";
+  const uuidv7 = /^([\da-f]{8})-([\da-f]{4})-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.exec(id);
+  if (uuidv7) return { at: Number.parseInt(uuidv7[1]! + uuidv7[2]!, 16), exact: true };
+  if (typeof payload.started_at !== "number") return undefined;
+  return { at: payload.started_at * 1000, exact: false };
+}
+
+/**
+ * Whether a record is the rollout's own, which ends the copy.
+ * @param entry - Native record.
+ * @param copy - The copy being read.
+ * @returns {boolean} True from the first record the rollout wrote itself.
+ */
+function endsCopy(entry: Readonly<Record<string, unknown>>, copy: Readonly<Copy>): boolean {
+  if (copy.until !== undefined && typeof entry.ordinal === "number") {
+    return entry.ordinal >= copy.until;
+  }
+  const payload = isRecord(entry.payload) ? entry.payload : {};
+  if (entry.type !== "event_msg" || payload.type !== "task_started") return false;
+  // A turn that can't be dated ends the copy: replaying parent history beats hiding the child's.
+  const start = turnStart(payload);
+  if (!start || copy.since === undefined) return true;
+  return start.exact ? start.at >= copy.since : start.at >= Math.floor(copy.since / 1000) * 1000;
+}
+
 class JsonlNormalizer {
   private cwd: string | undefined;
+  /** Whether the rollout's first `session_meta` has been read. */
+  private opened: boolean;
+  /** Set while the parent's copied history plays back. */
+  private copy: Copy | undefined;
   /** Whatever the latest `turn_context` said. */
   private model: Pick<Message, "model"> = {};
   private mirrors: MirrorTracker;
@@ -371,6 +450,9 @@ class JsonlNormalizer {
     this.cwd = scalarText(saved.cwd) || undefined;
     this.model = modelOf("assistant", { id: saved.model });
     this.mirrors = new MirrorTracker(saved.mirrors);
+    // Only a `session_meta` sets `cwd`, so a position saved before `opened` existed is past it.
+    this.opened = saved.opened === true || this.cwd !== undefined;
+    this.copy = savedCopy(saved.copy);
   }
 
   /** @returns {Record<string, unknown>} Plain JSON a later read resumes from. */
@@ -379,6 +461,8 @@ class JsonlNormalizer {
       ...(this.cwd ? { cwd: this.cwd } : {}),
       ...(this.model.model ? { model: this.model.model.id } : {}),
       mirrors: this.mirrors.save(),
+      ...(this.opened ? { opened: true } : {}),
+      ...(this.copy ? { copy: this.copy } : {}),
     };
   }
 
@@ -434,16 +518,31 @@ class JsonlNormalizer {
     };
   }
 
-  normalize(entry: Readonly<Record<string, unknown>>): Message | undefined {
-    if (entry.type === "session_meta") {
-      if (isRecord(entry.payload)) this.cwd = scalarText(entry.payload.cwd) || this.cwd;
-      return undefined;
-    }
+  /**
+   * Takes in the directory, model and copy a header record sets.
+   * @param entry - Native record.
+   * @param payload - Its payload.
+   * @returns {boolean} Whether the record was a header.
+   */
+  private header(
+    entry: Readonly<Record<string, unknown>>,
+    payload: Readonly<Record<string, unknown>>,
+  ): boolean {
     if (entry.type === "turn_context") {
-      if (isRecord(entry.payload)) this.model = modelOf("assistant", { id: entry.payload.model });
-      return undefined;
+      this.model = modelOf("assistant", { id: payload.model });
+      return true;
     }
-    if (!isRecord(entry.payload)) return undefined;
+    if (entry.type !== "session_meta") return false;
+    this.cwd = scalarText(payload.cwd) || this.cwd;
+    if (!this.opened) this.copy = copyOf(payload, entry.timestamp);
+    this.opened = true;
+    return true;
+  }
+
+  normalize(entry: Readonly<Record<string, unknown>>): Message | undefined {
+    if (this.copy && endsCopy(entry, this.copy)) this.copy = undefined;
+    if (this.copy || !isRecord(entry.payload)) return undefined;
+    if (this.header(entry, entry.payload)) return undefined;
     if (entry.type === "event_msg") return this.eventMessage(entry, entry.payload);
     if (entry.type === "response_item") return this.responseMessage(entry, entry.payload);
     return undefined;
