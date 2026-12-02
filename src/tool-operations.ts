@@ -21,7 +21,7 @@ import type {
   SessionTimeRange,
   Source,
 } from "./core/types.ts";
-import { quoted, visibleJson } from "./core/text.ts";
+import { quoted } from "./core/text.ts";
 import {
   DEFAULT_MESSAGE_LIMIT,
   DEFAULT_OUTPUT_CHARS,
@@ -30,6 +30,7 @@ import {
   MAX_MESSAGE_LIMIT,
   MAX_OUTPUT_CHARS,
   MAX_SESSION_LIMIT,
+  MAX_FILTER_VALUES,
   MAX_SOURCES,
   MIN_OUTPUT_CHARS,
 } from "./limits.ts";
@@ -1244,16 +1245,28 @@ function filled<T>(values: readonly T[] | undefined): readonly T[] | undefined {
 }
 
 /**
+ * Holds the free text lists to the schema's cap.
+ * @param lists - `blockTypes` and `toolNames`.
+ * @throws {RangeError} When one runs over.
+ */
+function capFilterLists(...lists: readonly (readonly string[] | undefined)[]): void {
+  if (lists.some((values) => (values?.length ?? 0) > MAX_FILTER_VALUES)) {
+    throw new RangeError(`blockTypes and toolNames take at most ${MAX_FILTER_VALUES} values each`);
+  }
+}
+
+/**
  * The read's filters, checked for callers that skip the schema.
  * @param params - Read parameters as the caller passed them.
  * @returns {SessionReadFilter | undefined} The set filters, or none.
- * @throws {RangeError} When a role is unknown, a value is blank or the substring is empty.
+ * @throws {RangeError} When a role is unknown or a list runs over its cap.
  */
 function readFilters(params: ReadParamsInput): SessionReadFilter | undefined {
   const roles = filled(params.roles);
   const blockTypes = filled(params.blockTypes);
   const toolNames = filled(params.toolNames);
   const { toolInputContains } = params;
+  capFilterLists(blockTypes, toolNames);
   if (roles?.some((role) => !ROLES.includes(role))) {
     throw new RangeError(`roles must be among ${ROLES.join(", ")}`);
   }
@@ -1268,7 +1281,7 @@ function readFilters(params: ReadParamsInput): SessionReadFilter | undefined {
 }
 
 /**
- * The filters and their tally, which MCP only gets as text.
+ * Names the set filters and their tally. Values stay out, so the line fits any budget.
  * @param filters - The read's filters.
  * @param matches - Session-wide tally.
  * @returns {string} One bracketed line.
@@ -1279,7 +1292,21 @@ function filterNotice(
 ): string {
   const { messages, blocks } = matches;
   const tally = `${messages} ${messages === 1 ? "message" : "messages"}, ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
-  return `[Filters: ${visibleJson(filters)}. The session has ${tally} that match. Reuse these filters when continuing. Positions use original message and block indices.]\n`;
+  return `[Filters: ${Object.keys(filters).join(", ")}. The session has ${tally} that match. Reuse the same filters when continuing. Positions use original message and block indices.]\n`;
+}
+
+/** Indices a count row lists before it only counts the rest. */
+const MAX_COUNT_INDICES = 20;
+
+/**
+ * Block indices for a count row, the long tail counted so a row always fits the budget.
+ * @param indices - Native block indices.
+ * @returns {string} The indices, comma separated.
+ */
+function indexList(indices: readonly number[]): string {
+  const shown = indices.slice(0, MAX_COUNT_INDICES).join(",");
+  const rest = indices.length - MAX_COUNT_INDICES;
+  return rest > 0 ? `${shown} and ${rest} more` : shown;
 }
 
 /**
@@ -1290,7 +1317,7 @@ function filterNotice(
 function countWindow(window: RenderableWindow): RenderableWindow {
   const messages = window.messages.map((message, index) => {
     const kept = window.blockIndices?.[index] ?? message.blocks.map((_, block) => block);
-    return { ...message, blocks: [], note: ` blocks=${kept.join(",")}` };
+    return { ...message, blocks: [], note: ` blocks=${indexList(kept)}` };
   });
   return { ...window, messages, blockIndices: undefined };
 }

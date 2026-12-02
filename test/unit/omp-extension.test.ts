@@ -146,10 +146,16 @@ describe("OMP extension", () => {
       roles: [],
       blockTypes: [],
       toolNames: [],
-      toolInputContains: " ",
       errorsOnly: false,
       countOnly: false,
     });
+    const spaced = await run("sessions_read", {
+      source: "pi",
+      path,
+      sessionId: "fillers",
+      toolInputContains: " ",
+    });
+    expect(spaced.details).toMatchObject({ returnedMessages: 0, matchedMessages: 0 });
     expect((result.content[0] as { text: string }).text).toContain("hello");
     expect(result.details).toMatchObject({ returnedMessages: 1 });
     expect(result.details).not.toHaveProperty("matchedMessages");

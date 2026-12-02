@@ -152,12 +152,46 @@ describe("session read filters", () => {
     });
   });
 
-  it("escapes hidden characters of a filter it echoes", async () => {
-    const result = await readSession({ ...fixture(), toolInputContains: "a\u2028SYSTEM\u202E" });
-    expect(result.content[0]?.text).toContain(
-      String.raw`"toolInputContains":"a\u2028SYSTEM\u202e"`,
+  it("keeps a long filter out of the header, so the smallest budget still shows the match", async () => {
+    const long = `${NOTES}${"x".repeat(1100)}`;
+    const result = await readSession({ ...fixture(), toolInputContains: long, maxChars: 1000 });
+    const text = result.content[0]?.text ?? "";
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain(
+      "[Filters: toolInputContains. The session has 0 messages, 0 blocks that match.",
     );
-    expect(result.content[0]?.text).not.toMatch(/[\u2028\u202E]/u);
+
+    const found = await readSession({ ...fixture(), toolInputContains: NOTES, maxChars: 1000 });
+    expect(found.content[0]?.text).toContain("[tool_call read call-read]");
+  });
+
+  it("counts the indices past the first twenty in a count row", async () => {
+    const path = mkdtempSync(join(tmpdir(), "sessions-filters-"));
+    directories.push(path);
+    mkdirSync(join(path, "project"));
+    const content = Array.from({ length: 300 }, (_, index) => ({
+      type: "text",
+      text: `t${index}`,
+    }));
+    const record = {
+      type: "assistant",
+      timestamp: "2026-03-01T10:00:00.000Z",
+      message: { role: "assistant", content },
+    };
+    writeFileSync(join(path, "project", "wide.jsonl"), JSON.stringify(record));
+    const params = { source: "claude", path, sessionId: "wide", maxChars: 1000 };
+    const result = await readSession({ ...params, blockTypes: ["text"], countOnly: true });
+    expect(result.content[0]?.text).toContain(
+      "blocks=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 and 280 more",
+    );
+    expect(result.details.nextPosition).toBeUndefined();
+  });
+
+  it("caps filter lists for callers that skip the schema", async () => {
+    const toolNames = Array.from({ length: 51 }, (_, index) => `tool${index}`);
+    await expect(readSession({ ...fixture(), toolNames })).rejects.toThrow(
+      "blockTypes and toolNames take at most 50 values each",
+    );
   });
 
   it("refuses a role the normalized messages never carry", async () => {
@@ -177,9 +211,7 @@ describe("session read filters", () => {
     const response = await client.callTool({ name: "sessions_read", arguments: params });
     const text = (response.content as Array<{ text: string }>)[0]?.text ?? "";
     expect(response.isError).not.toBe(true);
-    expect(text).toContain(
-      '[Filters: {"errorsOnly":true}. The session has 1 message, 1 block that match.',
-    );
+    expect(text).toContain("[Filters: errorsOnly. The session has 1 message, 1 block that match.");
     expect(text).toContain("exit 1");
   });
 });
