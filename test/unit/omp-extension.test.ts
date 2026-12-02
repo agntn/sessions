@@ -127,6 +127,34 @@ describe("OMP extension", () => {
     expect(JSON.stringify(result)).not.toContain("day1");
   });
 
+  it("reads OMP's empty filter fillers as unset", async () => {
+    const path = mkdtempSync(join(tmpdir(), "omp-filters-"));
+    directories.push(path);
+    writeFileSync(
+      join(path, "session.jsonl"),
+      [
+        { type: "session", id: "fillers" },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n"),
+    );
+    const result = await run("sessions_read", {
+      source: "pi",
+      path,
+      sessionId: "fillers",
+      roles: [],
+      blockTypes: [],
+      toolNames: [],
+      toolInputContains: " ",
+      errorsOnly: false,
+      countOnly: false,
+    });
+    expect((result.content[0] as { text: string }).text).toContain("hello");
+    expect(result.details).toMatchObject({ returnedMessages: 1 });
+    expect(result.details).not.toHaveProperty("matchedMessages");
+  });
+
   it("delegates execution to the shared session operations", async () => {
     sessionsMock.allSources.mockReturnValue([
       { name: "codex", available: () => true },

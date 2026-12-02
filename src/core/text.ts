@@ -5,6 +5,16 @@
  * @returns {string} A JSON string literal that stays on one line and shows every hidden character.
  */
 export function quoted(value: string): string {
+  return visibleJson(value);
+}
+
+/**
+ * Spells caller data as JSON on one line, with every hidden character escaped as in {@link quoted}.
+ *
+ * @param {unknown} value - Caller-controlled data, such as read filters.
+ * @returns {string} JSON that shows what the caller sent.
+ */
+export function visibleJson(value: unknown): string {
   return JSON.stringify(value).replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapeCodePoint);
 }
 

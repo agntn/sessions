@@ -40,6 +40,7 @@ interface PlaceholderListParams extends PlaceholderSourceParams {
 
 interface PlaceholderReadParams extends PlaceholderSourceParams {
   readonly source: string;
+  readonly toolInputContains?: string;
   readonly offset?: number;
   readonly position?: Readonly<{ message: number; block: number; character: number }>;
   readonly fromEnd?: boolean;
@@ -134,7 +135,7 @@ function pagingPlaceholders(
 }
 
 /**
- * A blank path or time bound and a filler paging field are only OMP's defaults, so they go.
+ * A blank path, time bound or filter and a filler paging field are only OMP's defaults, so they go.
  *
  * @param params - Parameters as OMP passed them on.
  * @returns {T} The same parameters with each placeholder unset.
@@ -146,6 +147,7 @@ function readParams<T extends Readonly<PlaceholderReadParams>>(params: T): T {
     paths: list(params.paths),
     since: text(params.since),
     until: text(params.until),
+    toolInputContains: text(params.toolInputContains),
     ...pagingPlaceholders(params),
   };
 }

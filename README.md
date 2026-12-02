@@ -184,6 +184,8 @@ Copy the returned `position` to continue, and set `maxChars` to fit your budget.
 
 Just catching up? Set `fromEnd` for the last `limit` messages, oldest first. No counting, no offset arithmetic, and a session that's still growing can't move the tail on you.
 
+A failed command buried in a 17 MB transcript? Skip the scrolling with `errorsOnly` and `countOnly`, then jump straight to it. `roles` and `toolNames` cut a read down the same way.
+
 Session text can contain private data. Only connect clients you trust with it.
 
 ## 🚫 Just the reader

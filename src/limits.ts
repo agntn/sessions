@@ -7,6 +7,8 @@ export const MAX_MESSAGE_LIMIT = 500;
 export const DEFAULT_OUTPUT_CHARS = 20_000;
 export const MIN_OUTPUT_CHARS = 1_000;
 export const MAX_OUTPUT_CHARS = 100_000;
+/** Values per read filter list. */
+export const MAX_FILTER_VALUES = 50;
 /** One name per harness. */
 export const MAX_SOURCES = 12;
 /** Digests a read can swap for references. */

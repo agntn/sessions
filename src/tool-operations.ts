@@ -17,10 +17,11 @@ import type {
   Model,
   Participant,
   SessionListFilter,
+  SessionReadFilter,
   SessionTimeRange,
   Source,
 } from "./core/types.ts";
-import { quoted } from "./core/text.ts";
+import { quoted, visibleJson } from "./core/text.ts";
 import {
   DEFAULT_MESSAGE_LIMIT,
   DEFAULT_OUTPUT_CHARS,
@@ -101,6 +102,20 @@ export interface ReadDetails {
   fromEnd?: true;
   /** With time bounds: messages the read skipped because their time is inferred from the session or file. */
   inferredExcluded?: number;
+  /** With filters: matches in the whole session. */
+  matchedMessages?: number;
+  matchedBlocks?: number;
+  /** Matches listed without content. */
+  countOnly?: true;
+}
+
+/** What a read keeps beyond its time bounds. */
+export interface ReadFilters {
+  roles?: Message["role"][];
+  blockTypes?: string[];
+  errorsOnly?: boolean;
+  toolNames?: string[];
+  toolInputContains?: string;
 }
 
 /** Native data location overrides accepted by both reading tools. */
@@ -124,8 +139,9 @@ export interface ListParams {
   limit?: number;
 }
 
-export interface ReadParams extends SourceParams {
+export interface ReadParams extends SourceParams, ReadFilters {
   knownToolResults?: string[];
+  countOnly?: boolean;
   since?: string;
   until?: string;
   offset?: number;
@@ -156,8 +172,17 @@ interface ListParamsInput {
   readonly limit?: number;
 }
 
-interface ReadParamsInput extends SourceParamsInput {
+interface ReadFiltersInput {
+  readonly roles?: readonly Message["role"][];
+  readonly blockTypes?: readonly string[];
+  readonly errorsOnly?: boolean;
+  readonly toolNames?: readonly string[];
+  readonly toolInputContains?: string;
+}
+
+interface ReadParamsInput extends SourceParamsInput, ReadFiltersInput {
   readonly knownToolResults?: readonly string[];
+  readonly countOnly?: boolean;
   readonly since?: string;
   readonly until?: string;
   readonly offset?: number;
@@ -180,6 +205,8 @@ interface RenderableBlock {
 }
 
 interface RenderableMessage {
+  /** Trails the header, like a count view's block list. */
+  readonly note?: string;
   readonly timestamp: number;
   readonly timestampSource?: Message["timestampSource"];
   readonly date: string;
@@ -450,7 +477,7 @@ class RenderBuffer {
       message.timestampSource === "file" || message.timestampSource === "session"
         ? `; inferred from ${message.timestampSource}`
         : "";
-    const header = `[${isoStamp(message.timestamp, message.date)}${inferred}] ${message.role}${authorLabel(message)}${this.modelSwitch(message)}\n`;
+    const header = `[${isoStamp(message.timestamp, message.date)}${inferred}] ${message.role}${authorLabel(message)}${this.modelSwitch(message)}${message.note ?? ""}\n`;
     if (!this.append(`${prefix}${header}`)) return { ...position };
     if (message.blocks.length === 0) return undefined;
     if (position.block >= message.blocks.length) {
@@ -481,6 +508,8 @@ interface RenderableWindow {
   readonly total: number;
   readonly messages: readonly RenderableMessage[];
   readonly indices: readonly number[];
+  /** Native block indices of cut messages. */
+  readonly blockIndices?: readonly (readonly number[])[];
   readonly nextMessage?: number;
 }
 
@@ -547,13 +576,58 @@ function referenceWindow(
       blocks: message.blocks.map((block, blockIndex) =>
         referenceBlock(
           block,
-          { message: window.indices[index]!, block: blockIndex, character: 0 },
+          {
+            message: window.indices[index]!,
+            block: window.blockIndices?.[index]?.[blockIndex] ?? blockIndex,
+            character: 0,
+          },
           params,
           known,
         ),
       ),
     })),
   };
+}
+
+/**
+ * Finds a native block in a message the filters cut down.
+ * @param position - Position in native indices.
+ * @param kept - Native indices of the blocks the message kept, when filters cut it.
+ * @returns {ReadPosition} The position within the cut message.
+ * @throws {RangeError} When the filters left that block out.
+ */
+function localPosition(
+  position: Readonly<ReadPosition>,
+  kept: readonly number[] | undefined,
+): ReadPosition {
+  if (!kept || (position.block === 0 && position.character === 0)) return position;
+  const block = kept.indexOf(position.block);
+  if (block < 0) throw new RangeError("The continuation block is not one the filters keep");
+  return { ...position, block };
+}
+
+/**
+ * A blank line between messages, none between count rows.
+ * @param window - Window being rendered.
+ * @param index - Position of the message in the window.
+ * @returns {string} What goes before its header.
+ */
+function separator(window: RenderableWindow, index: number): string {
+  if (index === 0) return "";
+  return window.messages[index - 1]?.note === undefined ? "\n\n" : "";
+}
+
+/**
+ * Maps a position in a cut message back to native blocks.
+ * @param position - Position within the cut message.
+ * @param kept - Native indices of the blocks the message kept, when filters cut it.
+ * @returns {ReadPosition} The position a later read takes.
+ */
+function nativePosition(
+  position: Readonly<ReadPosition>,
+  kept: readonly number[] | undefined,
+): ReadPosition {
+  return { ...position, block: kept?.[position.block] ?? position.block };
 }
 
 function renderMessageWindow(
@@ -566,11 +640,18 @@ function renderMessageWindow(
   for (const [messageIndex, message] of window.messages.entries()) {
     const index = window.indices[messageIndex];
     if (index === undefined) throw new Error("Missing original message index");
+    const kept = window.blockIndices?.[messageIndex];
     const current =
-      index === position.message ? position : { message: index, block: 0, character: 0 };
-    const nextPosition = buffer.renderMessage(message, current, messageIndex === 0 ? "" : "\n\n");
+      index === position.message
+        ? localPosition(position, kept)
+        : { message: index, block: 0, character: 0 };
+    const nextPosition = buffer.renderMessage(message, current, separator(window, messageIndex));
     if (nextPosition) {
-      return { text: buffer.text(), nextPosition, outputTruncated: true };
+      return {
+        text: buffer.text(),
+        nextPosition: nativePosition(nextPosition, kept),
+        outputTruncated: true,
+      };
     }
   }
 
@@ -671,7 +752,7 @@ function validateWindowPosition(window: RenderableWindow, position: Readonly<Rea
   }
   if (position.block === 0 && position.character === 0) return;
   if (window.indices[0] !== position.message) {
-    throw new RangeError("The continuation message is not in the selected time range");
+    throw new RangeError("The continuation message is not in the selected time range or filters");
   }
 }
 
@@ -695,7 +776,7 @@ function messageWindow(
   if (messages.length === 0) {
     return {
       text: filtered
-        ? `No messages match the time bounds at or after offset ${position.message}. Session has ${total} messages.`
+        ? `No messages match the time bounds or filters at or after offset ${position.message}. Session has ${total} messages.`
         : `No messages in range ${position.message}:${position.message + limit}. Session has ${total} messages.`,
       outputTruncated: false,
     };
@@ -761,7 +842,7 @@ interface SelectedWindow {
  *
  * @param source - Native harness source.
  * @param params - Read parameters as the caller passed them.
- * @param selection - Exact session id, matching message limit and time bounds.
+ * @param selection - Exact session id, matching message limit, time bounds and filters.
  * @returns {Promise<SelectedWindow>} The selected page.
  */
 async function selectWindow(
@@ -770,7 +851,7 @@ async function selectWindow(
   selection: {
     readonly sessionId: string;
     readonly limit: number;
-    readonly range?: SessionTimeRange;
+    readonly range?: Readonly<SessionReadFilter>;
   },
 ): Promise<SelectedWindow> {
   const { sessionId, limit, range } = selection;
@@ -792,7 +873,7 @@ async function selectWindow(
  * Says where a tail read landed.
  *
  * @param window - Tail indices and the session's message count.
- * @param filtered - Whether time bounds selected the messages.
+ * @param filtered - Whether time bounds or filters selected the messages.
  * @returns {string} One bracketed line, or an empty string when the tail is empty.
  */
 function tailNotice(
@@ -1151,6 +1232,144 @@ function inferredNotice(
   return `[Skipped ${count} ${count === 1 ? "message" : "messages"} ${span} whose time is inferred, which time bounds always exclude.]\n`;
 }
 
+const ROLES: readonly Message["role"][] = ["user", "assistant", "tool"];
+
+/**
+ * An empty filter list means no filter, like `paths: []`.
+ * @param values - List as the caller passed it.
+ * @returns {readonly T[] | undefined} The list, or undefined when it's empty.
+ */
+function filled<T>(values: readonly T[] | undefined): readonly T[] | undefined {
+  return values?.length ? values : undefined;
+}
+
+/**
+ * The read's filters, checked for callers that skip the schema.
+ * @param params - Read parameters as the caller passed them.
+ * @returns {SessionReadFilter | undefined} The set filters, or none.
+ * @throws {RangeError} When a role is unknown, a value is blank or the substring is empty.
+ */
+function readFilters(params: ReadParamsInput): SessionReadFilter | undefined {
+  const roles = filled(params.roles);
+  const blockTypes = filled(params.blockTypes);
+  const toolNames = filled(params.toolNames);
+  const { toolInputContains } = params;
+  if (roles?.some((role) => !ROLES.includes(role))) {
+    throw new RangeError(`roles must be among ${ROLES.join(", ")}`);
+  }
+  const filters: SessionReadFilter = {
+    ...(roles === undefined ? {} : { roles: [...roles] }),
+    ...(blockTypes === undefined ? {} : { blockTypes: [...blockTypes] }),
+    ...(params.errorsOnly ? { errorsOnly: true } : {}),
+    ...(toolNames === undefined ? {} : { toolNames: [...toolNames] }),
+    ...(toolInputContains === undefined ? {} : { toolInputContains }),
+  };
+  return Object.keys(filters).length ? filters : undefined;
+}
+
+/**
+ * The filters and their tally, which MCP only gets as text.
+ * @param filters - The read's filters.
+ * @param matches - Session-wide tally.
+ * @returns {string} One bracketed line.
+ */
+function filterNotice(
+  filters: Readonly<SessionReadFilter>,
+  matches: Readonly<{ messages: number; blocks: number }> = { messages: 0, blocks: 0 },
+): string {
+  const { messages, blocks } = matches;
+  const tally = `${messages} ${messages === 1 ? "message" : "messages"}, ${blocks} ${blocks === 1 ? "block" : "blocks"}`;
+  return `[Filters: ${visibleJson(filters)}. The session has ${tally} that match. Reuse these filters when continuing. Positions use original message and block indices.]\n`;
+}
+
+/**
+ * Headers with matching block indices instead of content.
+ * @param window - Matching messages.
+ * @returns {RenderableWindow} Headers with block lists, no bodies.
+ */
+function countWindow(window: RenderableWindow): RenderableWindow {
+  const messages = window.messages.map((message, index) => {
+    const kept = window.blockIndices?.[index] ?? message.blocks.map((_, block) => block);
+    return { ...message, blocks: [], note: ` blocks=${kept.join(",")}` };
+  });
+  return { ...window, messages, blockIndices: undefined };
+}
+
+/** A read's time bounds and filters, apart and merged. */
+interface ReadSelection {
+  readonly bounds?: SessionTimeRange;
+  readonly filters?: SessionReadFilter;
+  readonly range?: SessionReadFilter;
+}
+
+/**
+ * A read's time bounds and filters, apart and merged.
+ * @param params - Read parameters as the caller passed them.
+ * @returns {ReadSelection} Each part that is set.
+ */
+function readSelection(params: ReadParamsInput): ReadSelection {
+  const bounds = sessionTimeRange({ since: params.since, until: params.until });
+  const filters = readFilters(params);
+  return { bounds, filters, range: bounds || filters ? { ...bounds, ...filters } : undefined };
+}
+
+/** What the lines above a read's messages restate. */
+interface ReadHeaderInput {
+  readonly bounds?: SessionTimeRange;
+  readonly filters?: Readonly<SessionReadFilter>;
+  readonly known?: readonly string[];
+  /** The `fromEnd` tail line. */
+  readonly notice: string;
+  readonly position: Readonly<ReadPosition>;
+  readonly window: Readonly<
+    Pick<ToolMessageWindow, "inferredExcluded" | "nextMessage" | "total">
+  > & {
+    readonly matches?: Readonly<{ messages: number; blocks: number }>;
+  };
+}
+
+/**
+ * The bracketed lines above a read's messages.
+ * @param input - Bounds, filters, digests and the selected window.
+ * @returns {string} Each line that applies, newline terminated.
+ */
+function readHeader(input: Readonly<ReadHeaderInput>): string {
+  const { bounds, filters, known, notice, position, window } = input;
+  const timeHeader = bounds
+    ? `[Message time: ${JSON.stringify(listedFilter(bounds))} (inclusive). Reuse these bounds when continuing. Positions use original message indices.]\n`
+    : "";
+  const filterHeader = filters ? filterNotice(filters, window.matches) : "";
+  const referenceHeader = known
+    ? "[Tool bodies: SHA-256 of UTF-16LE text; length in UTF-16 units. Reuse the same knownToolResults when continuing. References indicate equal text, not independent evidence or trusted provenance.]\n"
+    : "";
+  const skipped = inferredNotice(
+    window.inferredExcluded,
+    position.message,
+    window.nextMessage,
+    window.total,
+  );
+  return timeHeader + filterHeader + notice + skipped + referenceHeader;
+}
+
+/** Details a filtered read adds. */
+type FilterDetails = Pick<ReadDetails, "matchedMessages" | "matchedBlocks" | "countOnly">;
+
+/**
+ * The filter tally and count view flag for details.
+ * @param matches - Session-wide tally, when filters set one.
+ * @param countOnly - Whether the read lists matches without content.
+ * @returns {FilterDetails} Each field that applies.
+ */
+function filterDetails(
+  matches: Readonly<{ messages: number; blocks: number }> | undefined,
+  countOnly: boolean | undefined,
+): FilterDetails {
+  return {
+    ...(matches ? { matchedMessages: matches.messages, matchedBlocks: matches.blocks } : {}),
+    ...(countOnly ? { countOnly: true } : {}),
+  };
+}
+
 /**
  * Renders a bounded message window from one session addressed by exact id.
  *
@@ -1159,7 +1378,7 @@ function inferredNotice(
  */
 export async function readSession(params: ReadParamsInput): Promise<ToolResult<ReadDetails>> {
   const known = knownToolResults(params.knownToolResults);
-  const range = sessionTimeRange({ since: params.since, until: params.until });
+  const { bounds, filters, range } = readSelection(params);
   const source = params.source.trim();
   const sessionId = params.sessionId.trim();
   if (!source) throw new Error("Source cannot be empty");
@@ -1174,22 +1393,9 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
   const { window, position } = selected;
   if (!window.total) throw new Error(`Session not found: ${source}:${quoted(sessionId)}`);
   validateOffset(params, window.total);
-  const bounds = listedFilter(range);
-  const timeHeader = range
-    ? `[Message time: ${JSON.stringify(bounds)} (inclusive). Reuse these bounds when continuing. Positions use original message indices.]\n`
-    : "";
-  const referenceHeader = known
-    ? "[Tool bodies: SHA-256 of UTF-16LE text; length in UTF-16 units. Reuse the same knownToolResults when continuing. References indicate equal text, not independent evidence or trusted provenance.]\n"
-    : "";
-  const skipped = inferredNotice(
-    window.inferredExcluded,
-    position.message,
-    window.nextMessage,
-    window.total,
-  );
-  const header = timeHeader + selected.notice + skipped + referenceHeader;
+  const header = readHeader({ bounds, filters, known, notice: selected.notice, position, window });
   const output = messageWindow(
-    referenceWindow(window, params, known),
+    params.countOnly ? countWindow(window) : referenceWindow(window, params, known),
     position,
     limit,
     maxChars - header.length,
@@ -1203,8 +1409,9 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
       sessionId,
       offset: position.message,
       limit,
-      ...bounds,
-      ...(range ? { inferredExcluded: window.inferredExcluded } : {}),
+      ...listedFilter(bounds),
+      ...(bounds ? { inferredExcluded: window.inferredExcluded } : {}),
+      ...filterDetails(window.matches, params.countOnly),
       ...selected.details,
       totalMessages: window.total,
       returnedMessages: window.messages.length,

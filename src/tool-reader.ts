@@ -3,6 +3,7 @@ import type {
   Message,
   Participant,
   SessionListFilter,
+  SessionReadFilter,
   Source,
   SourceReadOptions,
   SourceSessionSummary,
@@ -100,11 +101,132 @@ export interface ToolSummaryWindow {
   readonly sessions: readonly ToolSessionSummary[];
 }
 
+/** What a filter reads off a block. */
+interface FilteredBlock {
+  readonly type: string;
+  readonly toolName?: string;
+  readonly toolInput?: string;
+  readonly toolCallId?: string;
+  readonly isError?: boolean;
+}
+
+/** What a filter reads off a message. */
+type FilteredMessage = Readonly<Pick<Message, "role" | "timestamp" | "timestampSource">> & {
+  readonly blocks: readonly FilteredBlock[];
+};
+
+/** A kept message by its kept native block indices. */
+interface KeptMessage {
+  readonly indices: readonly number[];
+}
+
+/** A bounded read skips a message whose time is only inferred. */
+const INFERRED = "inferred";
+
+/** What a filter matched in the whole session. */
+interface MatchTally {
+  readonly messages: number;
+  readonly blocks: number;
+}
+
+/** Keeps what a read asks for; sees every message, so results pair with distant calls. */
+class ReadSelection {
+  readonly #range: Readonly<SessionReadFilter> | undefined;
+  readonly #filter: Readonly<SessionReadFilter>;
+  readonly #byBlock: boolean;
+  readonly #byTool: boolean;
+  /** Ids of matched calls, whose results match too. */
+  readonly #calls = new Set<string>();
+  #messages = 0;
+  #blocks = 0;
+
+  /**
+   * @param range - Time bounds plus roles, block types, errors and tools.
+   * @throws {RangeError} When a list is empty or the substring is, which would select nothing.
+   */
+  constructor(range?: Readonly<SessionReadFilter>) {
+    const filter = range ?? {};
+    for (const name of ["roles", "blockTypes", "toolNames"] as const) {
+      if (filter[name]?.length === 0) throw new RangeError(`${name} must not be empty`);
+    }
+    if (filter.toolInputContains === "")
+      throw new RangeError("toolInputContains must not be empty");
+    this.#range = range;
+    this.#filter = filter;
+    this.#byTool = filter.toolNames !== undefined || filter.toolInputContains !== undefined;
+    this.#byBlock = this.#byTool || filter.blockTypes !== undefined || filter.errorsOnly === true;
+  }
+
+  /**
+   * Judges the next message and counts a match.
+   * @param message - Next message of the session.
+   * @returns {KeptMessage | typeof INFERRED | undefined} What it keeps, a skip, or nothing.
+   */
+  take(message: FilteredMessage): KeptMessage | typeof INFERRED | undefined {
+    const kept = this.#kept(message);
+    if (!kept) return undefined;
+    if (hasBounds(this.#range) && hasInferredTime(message)) return INFERRED;
+    if (!messageInTimeRange(message, this.#range)) return undefined;
+    this.#messages += 1;
+    this.#blocks += kept.indices.length;
+    return kept;
+  }
+
+  /**
+   * What a window reports beyond its messages.
+   * @param blockIndices - Native block indices of the messages the window kept.
+   * @returns {Pick<ToolMessageWindow, "blockIndices" | "matches">} Fields a filter sets.
+   */
+  details(
+    blockIndices: readonly (readonly number[])[],
+  ): Pick<ToolMessageWindow, "blockIndices" | "matches"> {
+    const filtered = this.#byBlock || this.#filter.roles !== undefined;
+    return {
+      ...(this.#byBlock ? { blockIndices } : {}),
+      ...(filtered ? { matches: { messages: this.#messages, blocks: this.#blocks } } : {}),
+    };
+  }
+
+  #kept(message: FilteredMessage): KeptMessage | undefined {
+    const indices = message.blocks.flatMap((block, index) =>
+      !this.#byBlock || this.#keeps(block) ? [index] : [],
+    );
+    if (this.#filter.roles && !this.#filter.roles.includes(message.role)) return undefined;
+    return !this.#byBlock || indices.length ? { indices } : undefined;
+  }
+
+  #keeps(block: FilteredBlock): boolean {
+    const tool = !this.#byTool || this.#pairs(block);
+    const { blockTypes, errorsOnly } = this.#filter;
+    if (blockTypes && !blockTypes.includes(block.type)) return false;
+    return tool && (!errorsOnly || (block.type === "tool_result" && block.isError === true));
+  }
+
+  #pairs(block: FilteredBlock): boolean {
+    const id = block.toolCallId;
+    if (block.type === "tool_result") return !!id && this.#calls.has(id);
+    if (block.type !== "tool_call" || !this.#callMatches(block)) return false;
+    if (id) this.#calls.add(id);
+    return true;
+  }
+
+  #callMatches(block: FilteredBlock): boolean {
+    const { toolNames, toolInputContains } = this.#filter;
+    if (toolNames && !toolNames.includes(block.toolName ?? "")) return false;
+    return toolInputContains === undefined || (block.toolInput ?? "").includes(toolInputContains);
+  }
+}
+
 /** One bounded message page and the complete count for the selected session. */
 export interface ToolMessageWindow {
   readonly total: number;
+  /** Matching messages, cut to matching blocks under a block filter. */
   readonly messages: readonly Message[];
   readonly indices: readonly number[];
+  /** With a block filter: native indices of kept blocks. */
+  readonly blockIndices?: readonly (readonly number[])[];
+  /** With a filter: matches in the whole session. */
+  readonly matches?: MatchTally;
   readonly nextMessage?: number;
   /** Messages from `offset` up to `nextMessage` or the end that the bounds skipped because their time is inferred. */
   readonly inferredExcluded: number;
@@ -285,7 +407,7 @@ export async function listSourceSessions(
  * @param sessionId - Exact native session identifier.
  * @param offset - Message offset, starting at zero.
  * @param limit - Maximum matching messages to retain.
- * @param range - Optional inclusive message timestamp bounds.
+ * @param range - Optional inclusive time bounds and read filters.
  * @returns {Promise<ToolMessageWindow>} Bounded messages, the total message count, and how many inferred times the bounds skipped.
  */
 export async function readSourceSession(
@@ -293,38 +415,53 @@ export async function readSourceSession(
   sessionId: string,
   offset: number,
   limit: number,
-  range?: SessionTimeRange,
+  range?: Readonly<SessionReadFilter>,
 ): Promise<ToolMessageWindow> {
   validateWindow(offset, limit, range);
+  const selection = new ReadSelection(range);
   const messages: Message[] = [];
   const indices: number[] = [];
+  const blockIndices: (readonly number[])[] = [];
   let nextMessage: number | undefined;
   let total = 0;
   let inferredExcluded = 0;
-  const bounded = hasBounds(range);
   for await (const message of source.read({ sessionId })) {
     if (message.sessionId !== sessionId) continue;
     const index = total++;
-    if (index < offset || nextMessage !== undefined) continue;
-    if (bounded && hasInferredTime(message)) {
-      inferredExcluded += 1;
-      continue;
-    }
-    if (!messageInTimeRange(message, range)) continue;
-    if (messages.length < limit) {
-      messages.push(message);
+    const kept = selection.take(message);
+    if (index < offset || kept === undefined || nextMessage !== undefined) continue;
+    if (kept === INFERRED) inferredExcluded += 1;
+    else if (messages.length < limit) {
+      messages.push({ ...message, blocks: kept.indices.map((block) => message.blocks[block]!) });
       indices.push(index);
-    } else {
-      nextMessage = index;
-    }
+      blockIndices.push(kept.indices);
+    } else nextMessage = index;
   }
-  return { total, messages, indices, nextMessage, inferredExcluded };
+  const window = { total, messages, indices, nextMessage, inferredExcluded };
+  return { ...window, ...selection.details(blockIndices) };
 }
 
-/** Size and time bounds of a tail read. */
+/** Size, time bounds and filters of a tail read. */
 export interface ToolTailOptions {
   readonly limit: number;
-  readonly range?: SessionTimeRange;
+  readonly range?: SessionReadFilter;
+}
+
+/** A tail message's index and the inferred skips before it. */
+interface TailMark {
+  readonly index: number;
+  readonly inferred: number;
+  readonly blocks: readonly number[];
+}
+
+/**
+ * Inferred skips inside the tail.
+ * @param marks - The kept messages, oldest first.
+ * @param inferred - Inferred times skipped in the whole session.
+ * @returns {number} The skips inside the tail.
+ */
+function tailInferred(marks: readonly TailMark[], inferred: number): number {
+  return inferred - (marks[0]?.inferred ?? 0);
 }
 
 /**
@@ -332,7 +469,7 @@ export interface ToolTailOptions {
  *
  * @param source - Native harness source.
  * @param sessionId - Exact native session identifier.
- * @param options - Matching messages to keep and optional inclusive bounds.
+ * @param options - Matching messages to keep, optional inclusive bounds and filters.
  * @returns {Promise<ToolMessageWindow>} The newest matches, oldest first, under original indices.
  */
 export async function readSourceSessionTail(
@@ -342,26 +479,30 @@ export async function readSourceSessionTail(
 ): Promise<ToolMessageWindow> {
   const { limit, range } = options;
   validateWindow(0, limit, range);
-  const kept: { readonly message: Message; readonly index: number; readonly inferred: number }[] =
-    [];
+  const selection = new ReadSelection(range);
+  const messages: Message[] = [];
+  const marks: TailMark[] = [];
   let total = 0;
   let inferred = 0;
-  const bounded = hasBounds(range);
   for await (const message of source.read({ sessionId })) {
     if (message.sessionId !== sessionId) continue;
     const index = total++;
-    if (bounded && hasInferredTime(message)) inferred += 1;
-    else if (
-      messageInTimeRange(message, range) &&
-      kept.push({ message, index, inferred }) > limit
-    ) {
-      kept.shift();
+    const kept = selection.take(message);
+    if (kept === INFERRED) inferred += 1;
+    else if (kept) {
+      messages.push({ ...message, blocks: kept.indices.map((block) => message.blocks[block]!) });
+      marks.push({ index, inferred, blocks: kept.indices });
+      if (marks.length > limit) {
+        marks.shift();
+        messages.shift();
+      }
     }
   }
   return {
     total,
-    messages: kept.map((entry) => entry.message),
-    indices: kept.map((entry) => entry.index),
-    inferredExcluded: inferred - (kept[0]?.inferred ?? 0),
+    messages,
+    indices: marks.map((mark) => mark.index),
+    inferredExcluded: tailInferred(marks, inferred),
+    ...selection.details(marks.map((mark) => mark.blocks)),
   };
 }
