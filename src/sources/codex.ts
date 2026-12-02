@@ -394,7 +394,8 @@ function copyOf(payload: Readonly<Record<string, unknown>>, written: unknown): C
 /**
  * When a turn started, in milliseconds. `started_at` counts whole seconds, so a copied parent
  * turn begun earlier in the fork's second would tie with it; Codex's `turn_id` is a UUIDv7, whose
- * first 48 bits carry the same moment in milliseconds.
+ * first 48 bits carry the same moment in milliseconds. Without one the tie stays: a strict
+ * comparison would drop a child turn begun in the fork's second instead.
  * @param payload - A `task_started` payload.
  * @returns {{ at: number; exact: boolean } | undefined} The start, and whether it has milliseconds.
  */
@@ -419,11 +420,10 @@ function endsCopy(entry: Readonly<Record<string, unknown>>, copy: Readonly<Copy>
     return entry.ordinal >= copy.until;
   }
   const payload = isRecord(entry.payload) ? entry.payload : {};
-  if (copy.since === undefined || entry.type !== "event_msg" || payload.type !== "task_started") {
-    return false;
-  }
+  if (entry.type !== "event_msg" || payload.type !== "task_started") return false;
+  // A turn that can't be dated ends the copy: replaying parent history beats hiding the child's.
   const start = turnStart(payload);
-  if (!start) return false;
+  if (!start || copy.since === undefined) return true;
   return start.exact ? start.at >= copy.since : start.at >= Math.floor(copy.since / 1000) * 1000;
 }
 
@@ -450,7 +450,8 @@ class JsonlNormalizer {
     this.cwd = scalarText(saved.cwd) || undefined;
     this.model = modelOf("assistant", { id: saved.model });
     this.mirrors = new MirrorTracker(saved.mirrors);
-    this.opened = saved.opened === true;
+    // Only a `session_meta` sets `cwd`, so a position saved before `opened` existed is past it.
+    this.opened = saved.opened === true || this.cwd !== undefined;
     this.copy = savedCopy(saved.copy);
   }
 

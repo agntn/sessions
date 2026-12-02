@@ -1159,6 +1159,60 @@ describe("CodexSource forks", () => {
     expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["child"]);
   });
 
+  it("ends the copy at a turn it can't date rather than hide the fork's messages", async () => {
+    const plain = ({ ordinal: _, ...rest }: Readonly<Record<string, unknown>>) => rest;
+    writeJsonl(
+      file,
+      [
+        meta(0, { id: "child", forked_from_id: "parent" }),
+        { ...started(1, forkedAt), payload: { type: "task_started" } },
+        say(2, "parent prompt"),
+        say(3, "child prompt"),
+      ].map(plain),
+    );
+
+    const messages = await collect(new CodexSource(tempDir));
+
+    expect(messages.map((message) => message.blocks[0]?.text)).toEqual([
+      "parent prompt",
+      "child prompt",
+    ]);
+  });
+
+  it("keeps the fork's own boundary when a position from before this tracking resumes", async () => {
+    const lines = [
+      meta(0, {
+        id: "child",
+        cwd: "/child",
+        forked_from_id: "parent",
+        subagent_history_start_ordinal: 4,
+      }),
+    ];
+    const path = join(tempDir, file);
+    const write = (records: readonly unknown[]) =>
+      writeFileSync(path, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+    write(lines);
+    const source = new CodexSource(tempDir);
+    const first = await source.resume(path);
+    const saved = JSON.parse(Buffer.from(first.position, "base64url").toString()) as {
+      state: Record<string, unknown>;
+    };
+    const { opened: _, copy: __, ...legacy } = saved.state;
+    const position = Buffer.from(JSON.stringify({ ...saved, state: legacy })).toString("base64url");
+
+    write([
+      ...lines,
+      meta(1, { id: "parent", forked_from_id: "grandparent", subagent_history_start_ordinal: 9 }),
+      say(2, "parent prompt"),
+      started(3, forkedAt),
+      say(4, "child prompt"),
+    ]);
+    const next = await source.resume(path, { position });
+
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toContain("child prompt");
+  });
+
   it("still skips the copy when a resume starts inside it", async () => {
     const lines = [
       meta(0, { id: "child", forked_from_id: "parent", subagent_history_start_ordinal: 4 }),
