@@ -1114,6 +1114,51 @@ describe("CodexSource forks", () => {
     expect(messages.map((message) => message.blocks[0]?.text)).toEqual(["child prompt"]);
   });
 
+  it("tells a copied turn from the fork's own within the same second", async () => {
+    const turn = (ordinal: number, at: string) => {
+      const ms = Date.parse(at).toString(16).padStart(12, "0");
+      const line = started(ordinal, at);
+      return {
+        type: line.type,
+        timestamp: line.timestamp,
+        payload: {
+          ...line.payload,
+          turn_id: `${ms.slice(0, 8)}-${ms.slice(8)}-7000-8000-000000000000`,
+        },
+      };
+    };
+    writeJsonl(file, [
+      { ...meta(0, { id: "child", forked_from_id: "parent" }), ordinal: undefined },
+      turn(1, "2026-11-24T06:32:38.100Z"),
+      { ...say(2, "parent prompt"), ordinal: undefined },
+      turn(3, "2026-11-24T06:32:38.900Z"),
+      { ...say(4, "child prompt"), ordinal: undefined },
+    ]);
+
+    const messages = await collect(new CodexSource(tempDir));
+
+    expect(messages.map((message) => message.blocks[0]?.text)).toEqual(["child prompt"]);
+  });
+
+  it("keeps skipping after a resume when the fork's timestamp does not parse", async () => {
+    const lines = [
+      meta(0, { id: "child", forked_from_id: "parent", subagent_history_start_ordinal: 3 }),
+      say(1, "parent prompt"),
+    ].map((line) => ({ ...line, payload: { ...line.payload, timestamp: "not a date" } }));
+    const path = join(tempDir, file);
+    const write = (records: readonly unknown[]) =>
+      writeFileSync(path, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+    write(lines);
+    const source = new CodexSource(tempDir);
+    const first = await source.resume(path);
+
+    write([...lines, say(2, "parent again"), say(3, "child")]);
+    const next = await source.resume(path, { position: first.position });
+
+    expect(first.messages).toEqual([]);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["child"]);
+  });
+
   it("still skips the copy when a resume starts inside it", async () => {
     const lines = [
       meta(0, { id: "child", forked_from_id: "parent", subagent_history_start_ordinal: 4 }),

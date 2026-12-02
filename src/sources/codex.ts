@@ -350,10 +350,10 @@ class MirrorTracker {
  * @returns {Copy | undefined} The copy, if one was still playing back.
  */
 function savedCopy(value: unknown): Copy | undefined {
-  if (!isRecord(value) || typeof value.since !== "number") return undefined;
-  return typeof value.until === "number"
-    ? { until: value.until, since: value.since }
-    : { since: value.since };
+  if (!isRecord(value)) return undefined;
+  const { until, since } = value;
+  if (typeof until === "number") return typeof since === "number" ? { until, since } : { until };
+  return typeof since === "number" ? { since } : undefined;
 }
 
 /** The rollout a {@link JsonlNormalizer} reads, and where an earlier read left it. */
@@ -371,8 +371,8 @@ interface NormalizerRollout {
 interface Copy {
   /** The first ordinal the rollout wrote itself, when Codex records it. */
   readonly until?: number;
-  /** When the rollout began, in whole seconds: its own first turn starts no earlier. */
-  readonly since: number;
+  /** When the rollout began, in milliseconds: its own first turn starts no earlier. */
+  readonly since?: number;
 }
 
 /**
@@ -386,9 +386,26 @@ function copyOf(payload: Readonly<Record<string, unknown>>, written: unknown): C
   const spawned = isRecord(payload.source) && payload.source.subagent !== undefined;
   if (!forked && !spawned) return undefined;
   const until = payload.subagent_history_start_ordinal;
-  const since = Math.floor(Date.parse(String(payload.timestamp ?? written)) / 1000);
-  if (typeof until === "number") return { until, since };
+  const since = Date.parse(String(payload.timestamp ?? written));
+  if (typeof until === "number") return Number.isFinite(since) ? { until, since } : { until };
   return Number.isFinite(since) ? { since } : undefined;
+}
+
+/**
+ * When a turn started, in milliseconds. `started_at` counts whole seconds, so a copied parent
+ * turn begun earlier in the fork's second would tie with it; Codex's `turn_id` is a UUIDv7, whose
+ * first 48 bits carry the same moment in milliseconds.
+ * @param payload - A `task_started` payload.
+ * @returns {{ at: number; exact: boolean } | undefined} The start, and whether it has milliseconds.
+ */
+function turnStart(
+  payload: Readonly<Record<string, unknown>>,
+): { at: number; exact: boolean } | undefined {
+  const id = typeof payload.turn_id === "string" ? payload.turn_id : "";
+  const uuidv7 = /^([\da-f]{8})-([\da-f]{4})-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.exec(id);
+  if (uuidv7) return { at: Number.parseInt(uuidv7[1]! + uuidv7[2]!, 16), exact: true };
+  if (typeof payload.started_at !== "number") return undefined;
+  return { at: payload.started_at * 1000, exact: false };
 }
 
 /**
@@ -402,12 +419,12 @@ function endsCopy(entry: Readonly<Record<string, unknown>>, copy: Readonly<Copy>
     return entry.ordinal >= copy.until;
   }
   const payload = isRecord(entry.payload) ? entry.payload : {};
-  return (
-    entry.type === "event_msg" &&
-    payload.type === "task_started" &&
-    typeof payload.started_at === "number" &&
-    payload.started_at >= copy.since
-  );
+  if (copy.since === undefined || entry.type !== "event_msg" || payload.type !== "task_started") {
+    return false;
+  }
+  const start = turnStart(payload);
+  if (!start) return false;
+  return start.exact ? start.at >= copy.since : start.at >= Math.floor(copy.since / 1000) * 1000;
 }
 
 class JsonlNormalizer {
