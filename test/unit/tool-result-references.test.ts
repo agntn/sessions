@@ -197,6 +197,7 @@ it("returns the same references through MCP text and both registered extensions"
         tools.set(tool.name, tool);
       },
       setLabel() {},
+      on() {},
       typebox: { Type: { Unsafe: (schema: unknown) => schema } },
       pi: { Text: class {} },
     } as never);

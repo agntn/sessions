@@ -818,6 +818,15 @@ export class CodexSource implements Source {
   }
 
   /**
+   * A legacy JSON rollout records no directory, so only JSONL ones answer.
+   * @param path - Rollout from `files()`.
+   * @returns {Promise<string | undefined>} `session_meta.cwd`.
+   */
+  directory(path: string): Promise<string | undefined> {
+    return path.endsWith(".json") ? Promise.resolve(undefined) : headerDirectory(path);
+  }
+
+  /**
    * A zstd rollout decodes from the top every time, but hands out only what is new.
    * @param path - Rollout from `files()`.
    * @param options - Position and record hook.

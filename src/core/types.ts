@@ -163,6 +163,8 @@ export interface Source {
   read(options?: SourceReadOptions): AsyncGenerator<Message>;
   /** Only where one file holds one session, so databases, Grok and Vibe have none. */
   files?(): Promise<SourceFile[]>;
+  /** Where a file from `files()` ran, read from its first records only. */
+  directory?(path: string): Promise<string | undefined>;
   /** Picks a file from `files()` up where its last read stopped. A cut last line waits. */
   resume?(path: string, options?: SourceResumeOptions): Promise<SourceFileRead>;
   /** A native projection that applies every field of `filter` before `offset` and `limit`. */

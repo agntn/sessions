@@ -28,6 +28,11 @@ export function mergedSource(parts: readonly Readonly<Source>[]): Source {
     read: (options?: SourceReadOptions) => readAll(parts, wholeSessions(options)),
   };
   if (parts.every((part) => part.files !== undefined)) merged.files = () => filesOf(parts);
+  /** Every part is the same adapter, so the first one reads the directory of any file. */
+  const { directory } = first;
+  if (directory !== undefined) {
+    merged.directory = (path: string): Promise<string | undefined> => directory.call(first, path);
+  }
   /** Every adapter resumes from the file path alone, so the first one serves files of all. */
   const { resume } = first;
   if (resume !== undefined) {

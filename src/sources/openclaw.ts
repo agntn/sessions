@@ -140,6 +140,9 @@ function parseBlocks(content: unknown): Block[] {
   return Array.isArray(content) ? content.flatMap(parseBlock) : [];
 }
 
+/** Read size for a header peek. */
+const HEADER_BYTES = 4096;
+
 function sessionIdFromPath(path: string): string {
   return fileName(path).replace(".jsonl", "");
 }
@@ -366,6 +369,23 @@ export class OpenClawSource implements Source {
 
   files(): Promise<SourceFile[]> {
     return Promise.resolve(listedFiles([...walkJsonl(this.sessionsDirs)], sessionIdFromPath));
+  }
+
+  /**
+   * The `session` header opens a transcript, so the first record answers.
+   * @param path - Transcript from `files()`.
+   * @returns {Promise<string | undefined>} The header's `cwd`.
+   */
+  async directory(path: string): Promise<string | undefined> {
+    try {
+      for await (const line of jsonlLines(path, HEADER_BYTES)) {
+        const entry = parseJsonRecord(line);
+        return entry?.type === "session" ? scalarText(entry.cwd) || undefined : undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

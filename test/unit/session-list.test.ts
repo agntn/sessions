@@ -415,6 +415,7 @@ describe("session listing across harnesses", () => {
       typebox: { Type: { Unsafe: (schema: unknown) => schema } },
       pi: { Text: class {} },
       setLabel() {},
+      on() {},
       registerTool(definition: {
         readonly name: string;
         readonly execute: (

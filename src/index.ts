@@ -20,6 +20,8 @@ export type {
   SessionTimeRange,
 } from "./core/types.ts";
 export { listSourceSessions, readSourceSession, readSourceSessionTail } from "./tool-reader.ts";
+export { lastSession, lastSessionPrompt } from "./last-session.ts";
+export type { LastSession, LastSessionOptions } from "./last-session.ts";
 export type {
   ToolTailOptions as SessionTailOptions,
   ToolSessionSummary as SessionSummary,

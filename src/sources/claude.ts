@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
 import type {
@@ -103,6 +104,9 @@ function sessionIdFromPath(path: string): string {
 
 /** Read size for the `cwd` scan. */
 const SCAN_BYTES = 1 << 20;
+/** How far the first `cwd` may sit; the furthest in a real archive was 93 KB. */
+const PEEK_BYTES = 1 << 18;
+const CHUNK_BYTES = 1 << 14;
 const CWD_KEY = Buffer.from('"cwd"');
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
@@ -228,6 +232,37 @@ async function transcriptDirectories(
     return undefined;
   }
   return scan.lost ? undefined : scan.found;
+}
+
+/**
+ * The top-level `cwd` of the first record that has one; tool input can nest its own.
+ * @param path - Transcript path.
+ * @returns {Promise<string | undefined>} That `cwd`, or nothing within {@link PEEK_BYTES}.
+ */
+async function firstDirectory(path: string): Promise<string | undefined> {
+  try {
+    const handle = await open(path);
+    try {
+      const decoder = new StringDecoder("utf8");
+      const chunk = Buffer.alloc(CHUNK_BYTES);
+      let pending = "";
+      for (let read = 0; read < PEEK_BYTES;) {
+        const { bytesRead } = await handle.read(chunk, 0, CHUNK_BYTES, read);
+        read += bytesRead;
+        const text =
+          pending + (bytesRead ? decoder.write(chunk.subarray(0, bytesRead)) : decoder.end());
+        const lines = text.split("\n");
+        pending = bytesRead ? (lines.pop() ?? "") : "";
+        const cwd = lines.map((line) => scalarText(parseJsonRecord(line)?.cwd)).find(Boolean);
+        if (cwd || !bytesRead) return cwd;
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -376,6 +411,10 @@ export class ClaudeSource implements Source {
 
   files(): Promise<SourceFile[]> {
     return Promise.resolve(listedFiles([...walkJsonl(this.projectsDir)], sessionIdFromPath));
+  }
+
+  directory(path: string): Promise<string | undefined> {
+    return firstDirectory(path);
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {

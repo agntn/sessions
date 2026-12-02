@@ -259,6 +259,15 @@ export class GeminiSource implements Source {
     return { messages, position, restarted };
   }
 
+  /**
+   * The project folder holds the directory, so the chat itself stays closed.
+   * @param path - Chat file from `files()`.
+   * @returns {Promise<string | undefined>} The path in `.project_root`.
+   */
+  directory(path: string): Promise<string | undefined> {
+    return Promise.resolve(projectRoot(dirname(dirname(path))).cwd);
+  }
+
   files(): Promise<SourceFile[]> {
     const paths = [...walkChatPaths(this.geminiDir)].map((file) => file.path);
     return Promise.resolve(listedFiles(paths, sessionIdFromPath));
