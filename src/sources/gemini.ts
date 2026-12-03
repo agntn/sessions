@@ -122,6 +122,57 @@ function migratedFolders(dir: string, projects: readonly ProjectDir[]): Map<stri
   return copies;
 }
 
+/** A folder named by `sha256` of the project path, from before slugs. */
+const HASHED_FOLDER = /^[0-9a-f]{64}$/;
+
+/**
+ * The `projectHash` a chat recorded, case as typed.
+ * @param path - Chat file.
+ * @returns {string | undefined} The hash, unless the file won't parse.
+ */
+function chatProjectHash(path: string): string | undefined {
+  try {
+    const data = parseJson(readFileSync(path, "utf-8"));
+    return isRecord(data) ? scalarText(data.projectHash) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a slug folder holds a chat of that name with this folder's hash or identical bytes.
+ * @param hashed - A hashed folder without `.project_root` that none claimed.
+ * @param name - Chat file name.
+ * @param named - The slug folders.
+ * @returns {boolean} True for a copy.
+ */
+function copiedByChat(hashed: string, name: string, named: readonly ProjectDir[]): boolean {
+  const original = join(hashed, "chats", name);
+  return named.some((project) => {
+    const copy = join(project.path, "chats", name);
+    if (!existsSync(copy)) return false;
+    if (chatProjectHash(copy) === fileName(hashed)) return true;
+    return readFileSync(copy).equals(readFileSync(original));
+  });
+}
+
+/**
+ * Chats migration left behind. Windows lowercases `.project_root`, so there only the chat matches.
+ * @param folder - One folder under `~/.gemini/tmp`.
+ * @param copy - Its named copy by `.project_root`, if any.
+ * @param named - The slug folders.
+ * @returns {(name: string) => boolean} True for a chat the copy also holds.
+ */
+function copiedChats(
+  folder: Readonly<ProjectDir>,
+  copy: string | undefined,
+  named: readonly ProjectDir[],
+): (name: string) => boolean {
+  if (copy) return (name) => existsSync(join(copy, "chats", name));
+  if (folder.root.cwd || !HASHED_FOLDER.test(fileName(folder.path))) return () => false;
+  return (name) => copiedByChat(folder.path, name, named);
+}
+
 function* walkChatPaths(dir: string): Generator<{ project: ProjectDir; path: string }> {
   if (!existsSync(dir)) return;
   const projects = readdirSync(dir, { withFileTypes: true })
@@ -129,13 +180,13 @@ function* walkChatPaths(dir: string): Generator<{ project: ProjectDir; path: str
     .map((entry) => join(dir, entry.name))
     .map((path) => ({ path, root: projectRoot(path) }));
   const migrated = migratedFolders(dir, projects);
+  const named = projects.filter((project) => !HASHED_FOLDER.test(fileName(project.path)));
   for (const project of projects) {
     const chatsDir = join(project.path, "chats");
     if (!existsSync(chatsDir)) continue;
-    const copy = migrated.get(project.path);
+    const copied = copiedChats(project, migrated.get(project.path), named);
     for (const file of readdirSync(chatsDir, { withFileTypes: true })) {
-      if (!file.name.endsWith(".json")) continue;
-      if (copy && existsSync(join(copy, "chats", file.name))) continue;
+      if (!file.name.endsWith(".json") || copied(file.name)) continue;
       yield { project, path: join(chatsDir, file.name) };
     }
   }
