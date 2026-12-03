@@ -140,6 +140,20 @@ function chatProjectHash(path: string): string | undefined {
 }
 
 /**
+ * Whether two files hold the same bytes. A file that won't read is no match.
+ * @param left - One file.
+ * @param right - The other.
+ * @returns {boolean} True only when both read and match.
+ */
+function sameBytes(left: string, right: string): boolean {
+  try {
+    return readFileSync(left).equals(readFileSync(right));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether a slug folder holds a chat of that name with this folder's hash or identical bytes.
  * @param hashed - A hashed folder without `.project_root` that none claimed.
  * @param name - Chat file name.
@@ -151,8 +165,7 @@ function copiedByChat(hashed: string, name: string, named: readonly ProjectDir[]
   return named.some((project) => {
     const copy = join(project.path, "chats", name);
     if (!existsSync(copy)) return false;
-    if (chatProjectHash(copy) === fileName(hashed)) return true;
-    return readFileSync(copy).equals(readFileSync(original));
+    return chatProjectHash(copy) === fileName(hashed) || sameBytes(copy, original);
   });
 }
 

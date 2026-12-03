@@ -476,7 +476,23 @@ describe("GeminiSource storage migration on Windows", () => {
     writeChat(windowsHash, "session-abc.json", bare);
     writeChat("app", "session-abc.json", bare);
 
-    expect(await new GeminiSource(tempDir).files()).toHaveLength(1);
+    expect((await new GeminiSource(tempDir).files()).map((file) => file.path)).toEqual([
+      join(tempDir, "app", "chats", "session-abc.json"),
+    ]);
+  });
+
+  it("lists past a hashed chat it can't read", async () => {
+    const { projectHash: _, ...bare } = chat(["hi", "hello"]);
+    writeChat("app", "session-abc.json", bare);
+    mkdirSync(join(tempDir, windowsHash, "chats"), { recursive: true });
+    symlinkSync(
+      join(tempDir, "gone.json"),
+      join(tempDir, windowsHash, "chats", "session-abc.json"),
+    );
+
+    expect((await new GeminiSource(tempDir).files()).map((file) => file.sessionId)).toEqual([
+      "session-abc",
+    ]);
   });
 
   it("keeps both when the named chat belongs to another project", async () => {
