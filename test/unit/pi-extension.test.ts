@@ -1,12 +1,9 @@
-import type {
-  AgentToolResult,
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vite-plus/test";
 import sessionsExtension from "../../extensions/pi/sessions";
 import type * as SessionsTools from "../../src/tool-operations.ts";
 import { readTool } from "../../src/tools.ts";
+import { loadPiExtension, type PiTestHost } from "./fixtures/pi-host.ts";
 
 const sessionsMock = vi.hoisted(() => ({
   allSources: vi.fn(),
@@ -37,15 +34,6 @@ vi.mock("../../src/sources/index.ts", () => ({
   },
 }));
 
-interface CapturedRuntime {
-  readonly toolNames: () => string[];
-  readonly getTool: (name: string) => unknown;
-}
-
-interface NamedTool {
-  readonly name: string;
-}
-
 type ExecutableTool = {
   execute: (
     toolCallId: string,
@@ -56,26 +44,14 @@ type ExecutableTool = {
   ) => Promise<AgentToolResult<unknown>>;
 };
 
-async function loadExtension(): Promise<CapturedRuntime> {
-  const tools = new Map<string, unknown>();
-  const runtime: CapturedRuntime = {
-    toolNames: () => [...tools.keys()],
-    getTool: (name) => tools.get(name),
-  };
-  const pi = {
-    registerTool(definition: NamedTool) {
-      tools.set(definition.name, definition);
-    },
-    on() {},
-  };
-  await sessionsExtension(pi as unknown as ExtensionAPI);
-  return runtime;
+/* The extension as a Pi session loads it. */
+function loadExtension(): Promise<PiTestHost> {
+  return loadPiExtension(sessionsExtension);
 }
 
-function tool(runtime: Readonly<CapturedRuntime>, name: string): ExecutableTool {
-  const definition = runtime.getTool(name);
-  expect(definition).toBeDefined();
-  return definition as ExecutableTool;
+/* A registered tool, typed for direct calls. */
+function tool(host: Readonly<Pick<PiTestHost, "tool">>, name: string): ExecutableTool {
+  return host.tool(name) as unknown as ExecutableTool;
 }
 
 const session = {
@@ -106,12 +82,12 @@ const session = {
 describe("Pi extension", () => {
   it("registers the bounded discovery and reading tools", async () => {
     const runtime = await loadExtension();
-    expect(runtime.toolNames().sort()).toEqual([
+    expect([...runtime.tools.keys()].sort()).toEqual([
       "sessions_list",
       "sessions_read",
       "sessions_sources",
     ]);
-    const list = runtime.getTool("sessions_list") as {
+    const list = runtime.tools.get("sessions_list") as {
       parameters: { properties?: { sources?: { maxItems?: number } } };
     };
     expect(list.parameters.properties?.sources?.maxItems).toBe(12);
@@ -285,7 +261,7 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([session]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
     const runtime = await loadExtension();
-    expect(runtime.getTool("sessions_read")).toMatchObject({
+    expect(runtime.tools.get("sessions_read")).toMatchObject({
       parameters: {
         properties: {
           since: { type: "string" },

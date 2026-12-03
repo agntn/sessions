@@ -1,5 +1,4 @@
 import { DatabaseSync } from "node:sqlite";
-import type { ExtensionAPI as PiAPI } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI as OmpAPI } from "@oh-my-pi/pi-coding-agent";
 import piExtension from "../../extensions/pi/sessions.ts";
 import ompExtension from "../../extensions/omp/sessions.ts";
@@ -14,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { createMcpServer } from "../../src/mcp.ts";
 import { sources } from "../../src/index.ts";
 import { listSessions, readSession } from "../../src/tool-operations.ts";
+import { loadPiExtension } from "./fixtures/pi-host.ts";
 
 let directory: string;
 
@@ -404,30 +404,28 @@ describe("session listing across harnesses", () => {
     const tools = new Map<
       string,
       {
-        name: string;
         readonly execute: (
           id: string,
           params: Readonly<Record<string, unknown>>,
+          signal?: undefined,
+          onUpdate?: undefined,
+          ctx?: unknown,
         ) => Promise<unknown>;
       }
     >();
-    const host = {
-      typebox: { Type: { Unsafe: (schema: unknown) => schema } },
-      pi: { Text: class {} },
-      setLabel() {},
-      on() {},
-      registerTool(definition: {
-        readonly name: string;
-        readonly execute: (
-          id: string,
-          params: Readonly<Record<string, unknown>>,
-        ) => Promise<unknown>;
-      }) {
-        tools.set(definition.name, definition);
-      },
-    };
-    if (harness === "pi") await piExtension(host as unknown as PiAPI);
-    else await ompExtension(host as unknown as OmpAPI);
+    if (harness === "pi") {
+      for (const [name, definition] of (await loadPiExtension(piExtension)).tools)
+        tools.set(name, definition);
+    } else {
+      await ompExtension({
+        typebox: { Type: { Unsafe: (schema: unknown) => schema } },
+        pi: { Text: class {} },
+        setLabel() {},
+        registerTool(definition: { readonly name: string; readonly execute: never }) {
+          tools.set(definition.name, definition);
+        },
+      } as unknown as OmpAPI);
+    }
     const result = await tools
       .get("sessions_list")
       ?.execute(
