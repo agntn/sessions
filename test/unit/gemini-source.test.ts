@@ -680,6 +680,14 @@ describe("GeminiSource .jsonl chats", () => {
     ]);
   });
 
+  it("doesn't call a first resume a restart", async () => {
+    const path = writeLog("chat.jsonl", [header, user, { $patch: { id: "1", content: "hey" } }]);
+
+    const read = await new GeminiSource(tempDir).resume(path);
+    expect(read.restarted).toBe(false);
+    expect(read.messages.map((m) => m.blocks[0]?.text)).toEqual(["hey"]);
+  });
+
   it("resumes a rewritten message from the top", async () => {
     const path = writeLog("chat.jsonl", [header, user, reply]);
     const source = new GeminiSource(tempDir);

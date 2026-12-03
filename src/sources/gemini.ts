@@ -403,7 +403,7 @@ function foldLines(lines: readonly ChatRecord[], from: number): FoldedLog {
   const log = new ChatLog();
   let edited = false;
   for (const [index, line] of lines.entries()) {
-    if (index >= from && !edited) edited = log.edits(line, from);
+    if (from > 0 && index >= from && !edited) edited = log.edits(line, from);
     log.take(line);
   }
   const start = edited ? 0 : from;
