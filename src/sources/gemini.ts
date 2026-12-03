@@ -126,13 +126,26 @@ function migratedFolders(dir: string, projects: readonly ProjectDir[]): Map<stri
 const HASHED_FOLDER = /^[0-9a-f]{64}$/;
 
 /**
- * The `projectHash` a chat recorded, case as typed.
- * @param path - Chat file.
- * @returns {string | undefined} The hash, unless the file won't parse.
+ * A file's bytes, or nothing when it won't read.
+ * @param path - Any file.
+ * @returns {Buffer | undefined} Its contents.
  */
-function chatProjectHash(path: string): string | undefined {
+function readBytes(path: string): Buffer | undefined {
   try {
-    const data = parseJson(readFileSync(path, "utf-8"));
+    return readFileSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The `projectHash` a chat recorded, case as typed.
+ * @param text - Chat file contents.
+ * @returns {string | undefined} The hash, unless the chat won't parse.
+ */
+function chatProjectHash(text: string): string | undefined {
+  try {
+    const data = parseJson(text);
     return isRecord(data) ? scalarText(data.projectHash) : undefined;
   } catch {
     return undefined;
@@ -140,33 +153,28 @@ function chatProjectHash(path: string): string | undefined {
 }
 
 /**
- * Whether two files hold the same bytes. A file that won't read is no match.
- * @param left - One file.
- * @param right - The other.
- * @returns {boolean} True only when both read and match.
+ * Whether a slug folder holds a chat of that name with this folder's hash or identical bytes.
+ * @param hashed - A legacy hashed folder none claimed.
+ * @param name - Chat file name.
+ * @param named - The slug folders.
+ * @returns {boolean} True for a copy. A file that won't read is none.
  */
-function sameBytes(left: string, right: string): boolean {
-  try {
-    return readFileSync(left).equals(readFileSync(right));
-  } catch {
-    return false;
-  }
+function copiedByChat(hashed: string, name: string, named: readonly ProjectDir[]): boolean {
+  return named.some((project) => {
+    const copy = readBytes(join(project.path, "chats", name));
+    if (!copy) return false;
+    if (chatProjectHash(copy.toString("utf-8")) === fileName(hashed)) return true;
+    return readBytes(join(hashed, "chats", name))?.equals(copy) === true;
+  });
 }
 
 /**
- * Whether a slug folder holds a chat of that name with this folder's hash or identical bytes.
- * @param hashed - A hashed folder without `.project_root` that none claimed.
- * @param name - Chat file name.
- * @param named - The slug folders.
- * @returns {boolean} True for a copy.
+ * Whether Gemini CLI named this folder by hash, before slugs and `.project_root`.
+ * @param project - One folder under `~/.gemini/tmp`.
+ * @returns {boolean} False for a slug folder, even one that looks like a hash.
  */
-function copiedByChat(hashed: string, name: string, named: readonly ProjectDir[]): boolean {
-  const original = join(hashed, "chats", name);
-  return named.some((project) => {
-    const copy = join(project.path, "chats", name);
-    if (!existsSync(copy)) return false;
-    return chatProjectHash(copy) === fileName(hashed) || sameBytes(copy, original);
-  });
+function legacyHashed(project: Readonly<ProjectDir>): boolean {
+  return !project.root.cwd && HASHED_FOLDER.test(fileName(project.path));
 }
 
 /**
@@ -182,7 +190,7 @@ function copiedChats(
   named: readonly ProjectDir[],
 ): (name: string) => boolean {
   if (copy) return (name) => existsSync(join(copy, "chats", name));
-  if (folder.root.cwd || !HASHED_FOLDER.test(fileName(folder.path))) return () => false;
+  if (!legacyHashed(folder)) return () => false;
   return (name) => copiedByChat(folder.path, name, named);
 }
 
@@ -193,7 +201,7 @@ function* walkChatPaths(dir: string): Generator<{ project: ProjectDir; path: str
     .map((entry) => join(dir, entry.name))
     .map((path) => ({ path, root: projectRoot(path) }));
   const migrated = migratedFolders(dir, projects);
-  const named = projects.filter((project) => !HASHED_FOLDER.test(fileName(project.path)));
+  const named = projects.filter((project) => !legacyHashed(project));
   for (const project of projects) {
     const chatsDir = join(project.path, "chats");
     if (!existsSync(chatsDir)) continue;
