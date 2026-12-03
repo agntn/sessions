@@ -15,7 +15,7 @@ import type {
   SourceResumeOptions,
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
-import { isRecord, parseJson, scalarText } from "./parsing.ts";
+import { isRecord, parseJson, parseJsonRecord, scalarText } from "./parsing.ts";
 import { resumeItems } from "./resume.ts";
 
 interface ChatFile {
@@ -73,18 +73,30 @@ function toolCallBlocks(value: unknown): Block[] {
   ];
 }
 
-function parseGeminiBlocks(entry: Readonly<Record<string, unknown>>): Block[] {
-  const thoughts = Array.isArray(entry.thoughts) ? entry.thoughts.flatMap(thoughtBlock) : [];
-  const content =
-    typeof entry.content === "string" && entry.content.length > 0
-      ? [{ type: "text" as const, text: entry.content }]
-      : [];
-  const tools = Array.isArray(entry.toolCalls) ? entry.toolCalls.flatMap(toolCallBlocks) : [];
-  return [...thoughts, ...content, ...tools];
+/**
+ * Text of a message, plain or as Gemini parts.
+ * @param content - Native `content`.
+ * @returns {Block[]} One text block per non-empty text.
+ */
+function textBlocks(content: unknown): Block[] {
+  const parts = Array.isArray(content) ? content : [{ text: content }];
+  return parts.flatMap((part) => {
+    const text = isRecord(part) ? part.text : undefined;
+    return typeof text === "string" && text.length > 0 ? [{ type: "text" as const, text }] : [];
+  });
 }
 
+function parseGeminiBlocks(entry: Readonly<Record<string, unknown>>): Block[] {
+  const thoughts = Array.isArray(entry.thoughts) ? entry.thoughts.flatMap(thoughtBlock) : [];
+  const tools = Array.isArray(entry.toolCalls) ? entry.toolCalls.flatMap(toolCallBlocks) : [];
+  return [...thoughts, ...textBlocks(entry.content), ...tools];
+}
+
+/** Old chats are `.json`, new and resumed ones `.jsonl`. */
+const CHAT_FILE = /\.jsonl?$/;
+
 function sessionIdFromPath(path: string): string {
-  return fileName(path).replace(".json", "");
+  return fileName(path).replace(CHAT_FILE, "");
 }
 
 /**
@@ -139,17 +151,13 @@ function readBytes(path: string): Buffer | undefined {
 }
 
 /**
- * The `projectHash` a chat recorded, case as typed.
+ * The `projectHash` a chat recorded, case as typed. A `.jsonl` chat keeps it on line one.
  * @param text - Chat file contents.
  * @returns {string | undefined} The hash, unless the chat won't parse.
  */
 function chatProjectHash(text: string): string | undefined {
-  try {
-    const data = parseJson(text);
-    return isRecord(data) ? scalarText(data.projectHash) : undefined;
-  } catch {
-    return undefined;
-  }
+  const data = parseJsonRecord(text) ?? parseJsonRecord(text.split("\n", 1)[0] ?? "");
+  return scalarText(data?.projectHash);
 }
 
 /**
@@ -206,9 +214,10 @@ function* walkChatPaths(dir: string): Generator<{ project: ProjectDir; path: str
     const chatsDir = join(project.path, "chats");
     if (!existsSync(chatsDir)) continue;
     const copied = copiedChats(project, migrated.get(project.path), named);
-    for (const file of readdirSync(chatsDir, { withFileTypes: true })) {
-      if (!file.name.endsWith(".json") || copied(file.name)) continue;
-      yield { project, path: join(chatsDir, file.name) };
+    const names = new Set(readdirSync(chatsDir));
+    for (const name of names) {
+      if (!CHAT_FILE.test(name) || names.has(`${name}l`) || copied(name)) continue;
+      yield { project, path: join(chatsDir, name) };
     }
   }
 }
@@ -220,14 +229,124 @@ function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
   }
 }
 
+type ChatRecord = Readonly<Record<string, unknown>>;
+
+/** A `.jsonl` chat replayed the way Gemini CLI loads it: later lines edit earlier ones. */
+class ChatLog {
+  private readonly messages = new Map<string, ChatRecord>();
+
+  /**
+   * Applies one line.
+   * @param line - A parsed line of the chat.
+   */
+  take(line: ChatRecord): void {
+    if (typeof line.$rewindTo === "string") this.rewind(line.$rewindTo);
+    else if (isRecord(line.$patch)) this.patch(line.$patch);
+    else if (typeof line.id === "string") this.messages.set(line.id, line);
+    else if (isRecord(line.$set) && Array.isArray(line.$set.messages)) {
+      this.messages.clear();
+      this.add(line.$set.messages);
+    } else if (typeof line.sessionId === "string") this.add(line.messages);
+  }
+
+  /** @returns {ChatRecord[]} The messages left, in order. */
+  entries(): ChatRecord[] {
+    return [...this.messages.values()];
+  }
+
+  private add(messages: unknown): void {
+    if (!Array.isArray(messages)) return;
+    for (const message of messages) {
+      if (isRecord(message) && typeof message.id === "string") {
+        this.messages.set(message.id, message);
+      }
+    }
+  }
+
+  /**
+   * Drops the message and all after it, or everything when the id is gone.
+   * @param id - First message to drop.
+   */
+  private rewind(id: string): void {
+    const ids = [...this.messages.keys()];
+    const from = ids.indexOf(id);
+    for (const gone of ids.slice(Math.max(from, 0))) this.messages.delete(gone);
+  }
+
+  private patch(patch: ChatRecord): void {
+    const updates: readonly unknown[] = Array.isArray(patch.updates) ? patch.updates : [];
+    for (const update of [patch, ...updates]) if (isRecord(update)) this.update(update);
+    if (Array.isArray(patch.removeIds)) {
+      for (const id of patch.removeIds) if (typeof id === "string") this.messages.delete(id);
+    }
+    if (Array.isArray(patch.orderIds)) this.reorder(patch.orderIds);
+  }
+
+  private update(update: ChatRecord): void {
+    const id = scalarText(update.id) ?? "";
+    const message = this.messages.get(id);
+    if (!message) return;
+    this.messages.set(id, {
+      ...message,
+      ...(update.content === undefined ? {} : { content: update.content }),
+      ...patchedToolCalls(message, update.toolCalls),
+    });
+  }
+
+  /**
+   * Listed ids move to the end in that order, the rest keep theirs.
+   * @param ids - The patch's `orderIds`.
+   */
+  private reorder(ids: readonly unknown[]): void {
+    const moved = ids.flatMap((value) => {
+      const id = scalarText(value) ?? "";
+      const message = this.messages.get(id);
+      return message ? [[id, message] as const] : [];
+    });
+    for (const [id, message] of moved) {
+      this.messages.delete(id);
+      this.messages.set(id, message);
+    }
+  }
+}
+
+/**
+ * Tool results a `$patch` filled in after the call was written.
+ * @param message - The reply holding the calls.
+ * @param patches - The patch's `toolCalls`.
+ * @returns {Partial<ChatRecord>} New `toolCalls`, or nothing to change.
+ */
+function patchedToolCalls(message: ChatRecord, patches: unknown): Partial<ChatRecord> {
+  if (message.type !== "gemini" || !Array.isArray(message.toolCalls)) return {};
+  if (!Array.isArray(patches)) return {};
+  const results = new Map<unknown, unknown>();
+  for (const patch of patches as readonly unknown[]) {
+    if (isRecord(patch) && "result" in patch) results.set(patch.id, patch.result);
+  }
+  const calls: readonly unknown[] = message.toolCalls;
+  const toolCalls = calls.map((call) =>
+    isRecord(call) && results.has(call.id) ? { ...call, result: results.get(call.id) } : call,
+  );
+  return { toolCalls };
+}
+
 /**
  * The entries of a chat file, or nothing when it won't parse, say mid-rewrite.
  * @param path - Chat file.
- * @returns {unknown[] | undefined} Its `messages`.
+ * @returns {unknown[] | undefined} Its messages.
  */
 function chatEntries(path: string): unknown[] | undefined {
   try {
-    const data = parseJson(readFileSync(path, "utf-8"));
+    const text = readFileSync(path, "utf-8");
+    if (path.endsWith(".jsonl")) {
+      const log = new ChatLog();
+      for (const line of text.split("\n")) {
+        const record = parseJsonRecord(line);
+        if (record) log.take(record);
+      }
+      return log.entries();
+    }
+    const data = parseJson(text);
     return isRecord(data) && Array.isArray(data.messages) ? data.messages : undefined;
   } catch {
     return undefined;
@@ -238,10 +357,6 @@ function chatEntries(path: string): unknown[] | undefined {
 interface ChatRead {
   readonly entries?: readonly unknown[];
   readonly onRecord?: SourceReadOptions["onRecord"];
-}
-
-function userBlocks(content: unknown): Block[] {
-  return typeof content === "string" && content.length > 0 ? [{ type: "text", text: content }] : [];
 }
 
 function nativeRole(type: unknown): Message["role"] | undefined {
@@ -272,7 +387,7 @@ export class GeminiSource implements Source {
   ): Message | undefined {
     const role = nativeRole(entry.type);
     if (!role) return undefined;
-    const blocks = role === "user" ? userBlocks(entry.content) : parseGeminiBlocks(entry);
+    const blocks = role === "user" ? textBlocks(entry.content) : parseGeminiBlocks(entry);
     if (blocks.length === 0) return undefined;
 
     const timestampText = scalarText(entry.timestamp);

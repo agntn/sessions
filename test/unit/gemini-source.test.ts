@@ -59,6 +59,19 @@ describe("GeminiSource", () => {
     expect(msgs[0].sessionId).toBe("chat-001");
   });
 
+  it("reads user text Gemini CLI stored as parts", async () => {
+    writeChat("project-1", "chat-001.json", {
+      messages: [
+        { type: "user", content: [{ text: "first" }, { inlineData: {} }, { text: "second" }] },
+      ],
+    });
+
+    expect((await collect(new GeminiSource(tempDir)))[0]?.blocks).toEqual([
+      { type: "text", text: "first" },
+      { type: "text", text: "second" },
+    ]);
+  });
+
   it("parses gemini message with content", async () => {
     writeChat("project-2", "chat-002.json", {
       messages: [{ type: "gemini", timestamp: "2026-03-10T10:00:00Z", content: "the answer is 4" }],
@@ -523,5 +536,131 @@ describe("GeminiSource onRecord", () => {
     };
     expect(seen).toEqual([{ ...record, raw: info }, { ...record, raw: reply, message }, message]);
     expect(message).toMatchObject({ role: "assistant", blocks: [{ text: "hello" }] });
+  });
+});
+
+describe("GeminiSource .jsonl chats", () => {
+  const header = {
+    sessionId: "abc",
+    projectHash: "0".repeat(64),
+    startTime: "2026-05-10T11:14:57Z",
+  };
+  const user = {
+    id: "1",
+    type: "user",
+    timestamp: "2026-05-10T11:15:00Z",
+    content: [{ text: "hi" }],
+  };
+  const reply = { id: "2", type: "gemini", timestamp: "2026-05-10T11:15:01Z", content: "hello" };
+
+  /* One line per record, the way Gemini CLI appends them. */
+  function writeLog(name: string, lines: readonly unknown[]): string {
+    const dir = join(tempDir, "app", "chats");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, name);
+    writeFileSync(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+    return path;
+  }
+
+  /* Text of every message read, in order. */
+  async function texts(): Promise<(string | undefined)[]> {
+    return (await collect(new GeminiSource(tempDir))).map((m) => m.blocks[0]?.text);
+  }
+
+  it("reads a chat Gemini CLI wrote line by line", async () => {
+    const path = writeLog("session-2026-05-10T11-14-abc.jsonl", [header, user, reply]);
+    const source = new GeminiSource(tempDir);
+
+    expect((await collect(source)).map((m) => [m.role, m.blocks])).toEqual([
+      ["user", [{ type: "text", text: "hi" }]],
+      ["assistant", [{ type: "text", text: "hello" }]],
+    ]);
+    expect((await source.files()).map((file) => [file.path, file.sessionId])).toEqual([
+      [path, "session-2026-05-10T11-14-abc"],
+    ]);
+    expect(await collect(source, { sessionId: "session-2026-05-10T11-14-abc" })).toHaveLength(2);
+  });
+
+  it("keeps the last copy of a message written twice", async () => {
+    writeLog("chat.jsonl", [header, user, { ...reply, content: "hel" }, { $set: {} }, reply]);
+
+    expect(await texts()).toEqual(["hi", "hello"]);
+  });
+
+  it("drops what a rewind took back", async () => {
+    const more = { ...reply, id: "3", content: "more" };
+    writeLog("chat.jsonl", [header, user, reply, more, { $rewindTo: "2" }, { ...user, id: "4" }]);
+
+    expect(await texts()).toEqual(["hi", "hi"]);
+  });
+
+  it("applies patches to text, tool results, removals and order", async () => {
+    const call = { id: "c", name: "ls", args: {}, status: "success" };
+    const tool = { ...reply, content: "", toolCalls: [call] };
+    const result = [{ functionResponse: { response: { output: "a.txt" } } }];
+    const patch = {
+      id: "1",
+      content: [{ text: "edited" }],
+      updates: [{ id: "2", toolCalls: [{ id: "c", result }] }],
+    };
+    writeLog("chat.jsonl", [
+      header,
+      user,
+      tool,
+      { ...reply, id: "3", content: "gone" },
+      { $patch: patch },
+      { $patch: { removeIds: ["3"], orderIds: ["1"] } },
+    ]);
+
+    const msgs = await collect(new GeminiSource(tempDir));
+    expect(msgs.map((m) => m.blocks)).toEqual([
+      [
+        { type: "tool_call", toolName: "ls", toolCallId: "c", toolInput: "{}" },
+        { type: "tool_result", toolCallId: "c", text: "a.txt", isError: false },
+      ],
+      [{ type: "text", text: "edited" }],
+    ]);
+  });
+
+  it("starts over from a full message list in $set", async () => {
+    writeLog("chat.jsonl", [header, user, { $set: { messages: [reply] } }]);
+
+    expect(await texts()).toEqual(["hello"]);
+  });
+
+  it("reads a resumed chat from its .jsonl, not the .json it left behind", async () => {
+    writeChat("app", "chat.json", { ...header, messages: [user] });
+    writeLog("chat.jsonl", [header, user, reply]);
+
+    expect((await new GeminiSource(tempDir).files()).map((file) => file.path)).toEqual([
+      join(tempDir, "app", "chats", "chat.jsonl"),
+    ]);
+    expect(await texts()).toEqual(["hi", "hello"]);
+  });
+
+  it("resumes past appended lines and restarts after a rewind", async () => {
+    const path = writeLog("chat.jsonl", [header, user]);
+    const source = new GeminiSource(tempDir);
+    const first = await source.resume(path);
+    writeFileSync(path, `${JSON.stringify(reply)}\n`, { flag: "a" });
+    const second = await source.resume(path, { position: first.position });
+    writeFileSync(path, `${JSON.stringify({ $rewindTo: "2" })}\n`, { flag: "a" });
+    const third = await source.resume(path, { position: second.position });
+
+    expect([first, second, third].map((read) => [read.messages.length, read.restarted])).toEqual([
+      [1, false],
+      [1, false],
+      [1, true],
+    ]);
+    expect(second.messages[0]?.blocks).toEqual([{ type: "text", text: "hello" }]);
+  });
+
+  it("skips lines that won't parse", async () => {
+    const path = writeLog("chat.jsonl", [header, user]);
+    writeFileSync(path, `${JSON.stringify(user).slice(0, 10)}\n${JSON.stringify(reply)}`, {
+      flag: "a",
+    });
+
+    expect(await texts()).toEqual(["hi", "hello"]);
   });
 });
