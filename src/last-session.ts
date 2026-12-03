@@ -69,7 +69,7 @@ async function newestFirst(adapters: readonly Readonly<Source>[]): Promise<Candi
 
 /**
  * The newest session that ran in `cwd` or below, judged by file time and each file's first records.
- * Database harnesses keep no file per session, so they aren't looked at.
+ * Harnesses with one shared database keep no file per session, so they aren't looked at.
  * @param cwd - Absolute directory.
  * @param options - Session to skip and harnesses to look in.
  * @returns {Promise<LastSession | undefined>} The session, or nothing when none ran there.

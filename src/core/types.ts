@@ -161,7 +161,7 @@ export interface Source {
   readonly name: string;
   available(): boolean;
   read(options?: SourceReadOptions): AsyncGenerator<Message>;
-  /** Only where one file holds one session, so databases, Grok and Vibe have none. */
+  /** Only where one file holds one session, so shared databases, Grok and Vibe have none. */
   files?(): Promise<SourceFile[]>;
   /** Where a file from `files()` ran, read from its first records only. */
   directory?(path: string): Promise<string | undefined>;

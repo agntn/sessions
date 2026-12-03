@@ -58,12 +58,20 @@ describe("public harness registry", () => {
 
   it("lists files only where one file holds one session", () => {
     const listed = sources().filter((name) => createSource(name).files !== undefined);
-    expect(listed).toEqual(["claude", "codex", "gemini", "omp", "openclaw", "pi"]);
+    expect(listed).toEqual(["antigravity", "claude", "codex", "gemini", "omp", "openclaw", "pi"]);
   });
 
   it("resumes every file it lists", () => {
     const resumable = sources().filter((name) => createSource(name).resume !== undefined);
-    expect(resumable).toEqual(["claude", "codex", "gemini", "omp", "openclaw", "pi"]);
+    expect(resumable).toEqual([
+      "antigravity",
+      "claude",
+      "codex",
+      "gemini",
+      "omp",
+      "openclaw",
+      "pi",
+    ]);
   });
 
   it("gives every harness its own fixture tests", () => {

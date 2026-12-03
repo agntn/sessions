@@ -1,12 +1,24 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { openDatabase } from "../core/db.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Participant, Source, SourceReadOptions } from "../core/types.ts";
+import type {
+  Block,
+  Message,
+  Participant,
+  Source,
+  SourceFile,
+  SourceFileRead,
+  SourceReadOptions,
+  SourceResumeOptions,
+} from "../core/types.ts";
 import { parseJson, scalarText } from "./parsing.ts";
+import { resumeItems } from "./resume.ts";
 import {
   type WireField,
   wireFields,
@@ -26,6 +38,9 @@ const GENERIC = 132;
 /** `CortexStepStatus`: a tool step that finished, or one that failed. */
 const DONE = 3;
 const ERROR = 7;
+
+/** Statuses of a step the CLI is still writing, so a resume waits for it. */
+const UNFINISHED = new Set([1, 2, 8, 9, 11]);
 
 /** `StopReason` names by number, from the CLI's own descriptor. */
 const STOP_REASONS: Readonly<Record<number, string>> = {
@@ -63,6 +78,8 @@ interface Step {
   readonly type: number;
   readonly status: number;
   readonly fields: readonly WireField[];
+  /** Type, status and payload hash, so a resume sees a step rewritten in place. */
+  readonly digest: string;
 }
 
 /** The conversation every message of one database belongs to. */
@@ -328,8 +345,29 @@ function hasSteps(db: Readonly<DatabaseSync>): boolean {
  */
 function* steps(db: Readonly<DatabaseSync>): Generator<Step> {
   for (const row of db.prepare(STEPS).iterate()) {
-    yield { type: Number(row.type), status: Number(row.status), fields: wireFields(row.payload) };
+    const payload = row.payload instanceof Uint8Array ? row.payload : new Uint8Array();
+    const hash = createHash("sha256").update(payload).digest("base64url").slice(0, 22);
+    yield {
+      type: Number(row.type),
+      status: Number(row.status),
+      fields: wireFields(payload),
+      digest: `${String(row.type)}:${String(row.status)}:${hash}`,
+    };
   }
+}
+
+/**
+ * The steps up to the first one the CLI hasn't finished writing.
+ * @param db - An open conversation database.
+ * @returns {Step[]} Finished steps in order.
+ */
+function finishedSteps(db: Readonly<DatabaseSync>): Step[] {
+  const finished: Step[] = [];
+  for (const step of steps(db)) {
+    if (UNFINISHED.has(step.status)) break;
+    finished.push(step);
+  }
+  return finished;
 }
 
 /** Antigravity CLI conversations: a SQLite file of protobuf steps each. */
@@ -345,6 +383,67 @@ export class AntigravitySource implements Source {
 
   available(): boolean {
     return existsSync(join(this.dataDir, "conversations"));
+  }
+
+  /**
+   * One database per conversation, listed without opening any.
+   * @returns {Promise<SourceFile[]>} The databases, oldest write first.
+   */
+  files(): Promise<SourceFile[]> {
+    const directory = join(this.dataDir, "conversations");
+    const names = existsSync(directory) ? readdirSync(directory) : [];
+    const files = names
+      .filter((name) => name.endsWith(".db"))
+      .flatMap((name) => {
+        const path = join(directory, name);
+        const stats = statSync(path, { throwIfNoEntry: false });
+        if (!stats?.isFile()) return [];
+        const sessionId = name.slice(0, -3);
+        return [{ path, sessionId, size: stats.size, mtime: writtenAt(path) }];
+      });
+    return Promise.resolve(files.toSorted((left, right) => left.mtime - right.mtime));
+  }
+
+  /**
+   * The workspace the summaries database next to the file records.
+   * @param path - Conversation database from `files()`.
+   * @returns {Promise<string | undefined>} Its first workspace.
+   */
+  async directory(path: string): Promise<string | undefined> {
+    const known = await summaries(join(dirname(dirname(path)), "conversation_summaries.db"));
+    const id = basename(path, ".db");
+    return Object.hasOwn(known, id) ? known[id]?.cwd : undefined;
+  }
+
+  /**
+   * Steps past the position. A step rewritten before it restarts, an unfinished one waits.
+   * @param path - Conversation database from `files()`.
+   * @param options - Position from the last read.
+   * @returns {Promise<SourceFileRead>} New messages and the next position.
+   * @throws {Error} When the file is gone.
+   */
+  async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
+    await stat(path);
+    const id = basename(path, ".db");
+    const known = await summaries(join(dirname(dirname(path)), "conversation_summaries.db"));
+    const context = contextOf(Object.hasOwn(known, id) ? known[id] : undefined);
+    const db = await openSteps(path);
+    if (!db) {
+      const { position, restarted } = resumeItems(undefined, options?.position);
+      return { messages: [], position, restarted };
+    }
+    try {
+      const finished = finishedSteps(db);
+      const items = finished.map((step) => step.digest);
+      const { start, position, restarted } = resumeItems(items, options?.position);
+      const conversation = { id, context };
+      const messages = finished
+        .slice(start)
+        .flatMap((step) => this.message(step, conversation) ?? []);
+      return { messages, position, restarted };
+    } finally {
+      db.close();
+    }
   }
 
   /**

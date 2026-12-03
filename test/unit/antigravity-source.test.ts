@@ -116,6 +116,28 @@ function conversation(id: string, steps: readonly Step[]): string {
   return path;
 }
 
+/* Adds steps after the existing ones, or sets one step's status. */
+function append(
+  path: string,
+  steps: readonly Step[],
+  update?: { readonly index: number; readonly status: number },
+): void {
+  const db = new DatabaseSync(path);
+  try {
+    const start = Number(db.prepare("SELECT count(*) AS n FROM steps").get()?.n);
+    const insert = db.prepare(
+      "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)",
+    );
+    steps.forEach((step, index) =>
+      insert.run(start + index, step.type, step.status ?? 3, Uint8Array.from(step.payload)),
+    );
+    if (update)
+      db.prepare("UPDATE steps SET status = ? WHERE idx = ?").run(update.status, update.index);
+  } finally {
+    db.close();
+  }
+}
+
 /* Writes the summaries database with one row per conversation. */
 function summaries(rows: readonly (readonly [string, string, readonly string[], string?])[]): void {
   const db = new DatabaseSync(join(directory, "conversation_summaries.db"));
@@ -346,6 +368,53 @@ describe("Antigravity source", () => {
       type: "tool_call",
       toolName: "read_file",
     });
+  });
+
+  it("lists one file per conversation and names its workspace", async () => {
+    const path = conversation("c1", [userInput(0, "hi")]);
+    summaries([["c1", "", ["file:///work/shop"]]]);
+    const source = new AntigravitySource(directory);
+
+    const files = await source.files();
+    expect(files.map((file) => [file.path, file.sessionId])).toEqual([[path, "c1"]]);
+    expect(await source.directory(path)).toBe("/work/shop");
+  });
+
+  it("resumes past the steps it handed out and waits for an unfinished one", async () => {
+    const call = toolCall("call_1", "read_file", "{}");
+    const path = conversation("c1", [userInput(0, "Read it")]);
+    const source = new AntigravitySource(directory);
+    const first = await source.resume(path);
+
+    append(path, [reply(1, [7, call]), { ...tool(2, call, "ok"), status: 2 }]);
+    const second = await source.resume(path, { position: first.position });
+    append(path, [], { index: 2, status: 3 });
+    const third = await source.resume(path, { position: second.position });
+    const again = await source.resume(path, { position: third.position });
+
+    expect(first.messages.map((item) => item.role)).toEqual(["user"]);
+    expect(second.messages.map((item) => item.role)).toEqual(["assistant"]);
+    expect(third).toMatchObject({ restarted: false, messages: [{ role: "tool" }] });
+    expect(again).toEqual({ messages: [], position: third.position, restarted: false });
+    expect([...first.messages, ...second.messages, ...third.messages]).toEqual(await read());
+  });
+
+  it("starts over when a step before the position changed", async () => {
+    const path = conversation("c1", [userInput(0, "first"), userInput(1, "second")]);
+    const source = new AntigravitySource(directory);
+    const first = await source.resume(path);
+
+    rmSync(path);
+    conversation("c1", [userInput(0, "edited"), userInput(1, "second")]);
+    const second = await source.resume(path, { position: first.position });
+
+    expect(second.restarted).toBe(true);
+    expect(second.messages.map((item) => item.blocks[0]?.text)).toEqual(["edited", "second"]);
+  });
+
+  it("rejects a resume of a conversation that is gone", async () => {
+    const source = new AntigravitySource(directory);
+    await expect(source.resume(join(directory, "conversations", "gone.db"))).rejects.toThrow();
   });
 
   it("is unavailable without a conversations directory", () => {
