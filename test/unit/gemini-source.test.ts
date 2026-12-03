@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GeminiSource } from "../../src/sources/gemini.ts";
+import { listSourceSessions } from "../../src/tool-reader.ts";
 import { osUser } from "../../src/core/env.ts";
 import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 
@@ -710,6 +711,18 @@ describe("GeminiSource .jsonl chats", () => {
 
     expect(second.restarted).toBe(true);
     expect(second.messages.map((m) => m.blocks[0]?.text)).toEqual(["hi", "bye"]);
+  });
+
+  it("skips the context Gemini CLI injects when picking the snippet", async () => {
+    const injected = ["<session_context>\nThis is the Gemini CLI.", "<hook_context>extra"];
+    writeLog("chat.jsonl", [
+      header,
+      ...injected.map((text, i) => ({ ...user, id: `c${i}`, content: [{ text }] })),
+      { ...user, id: "3", content: [{ text: "fix the login test" }] },
+    ]);
+    const page = await listSourceSessions(new GeminiSource(tempDir), 0, 10);
+
+    expect(page.sessions[0]?.snippet).toBe("fix the login test");
   });
 
   it("skips lines that won't parse", async () => {

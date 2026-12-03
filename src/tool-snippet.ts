@@ -7,6 +7,8 @@ export const INJECTED_PREFIXES = [
   "<user_info>",
   "<local-command-stdout>",
   "Caveat: The messages below",
+  "<session_context>",
+  "<hook_context>",
 ] as const;
 
 const SNIPPET_CHARS = 80;
