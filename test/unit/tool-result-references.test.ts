@@ -15,6 +15,7 @@ import {
   type ReadPosition,
   type ToolResult,
 } from "../../src/tool-operations.ts";
+import { loadPiExtension } from "./fixtures/pi-host.ts";
 
 let directory: string | undefined;
 afterEach(() => {
@@ -190,21 +191,18 @@ it("returns the same references through MCP text and both registered extensions"
       ctx?: unknown,
     ) => Promise<ToolResult<unknown>>;
   }
-  const registered = async (extension: (api: never) => Promise<void>) => {
-    const tools = new Map<string, CapturedTool>();
-    await extension({
-      registerTool(tool: CapturedTool) {
-        tools.set(tool.name, tool);
-      },
-      setLabel() {},
-      on() {},
-      typebox: { Type: { Unsafe: (schema: unknown) => schema } },
-      pi: { Text: class {} },
-    } as never);
-    return tools.get("sessions_read")!;
-  };
-  const pi = await registered(piExtension as (api: never) => Promise<void>);
-  const omp = await registered(ompExtension as (api: never) => Promise<void>);
+  const host = await loadPiExtension(piExtension);
+  const pi = host.tool("sessions_read") as unknown as CapturedTool;
+  const tools = new Map<string, CapturedTool>();
+  await ompExtension({
+    registerTool(tool: CapturedTool) {
+      tools.set(tool.name, tool);
+    },
+    setLabel() {},
+    typebox: { Type: { Unsafe: (schema: unknown) => schema } },
+    pi: { Text: class {} },
+  } as never);
+  const omp = tools.get("sessions_read")!;
   const accepts = (args: unknown) => validateInput(readTool, args).ok;
   expect(accepts(params)).toBe(true);
   expect(accepts({ ...params, knownToolResults: [] })).toBe(true);
@@ -212,19 +210,22 @@ it("returns the same references through MCP text and both registered extensions"
   expect(
     accepts({ ...params, knownToolResults: Array.from({ length: 101 }, () => "0".repeat(64)) }),
   ).toBe(false);
-  for (const tool of [pi, omp]) {
+  for (const [tool, context] of [
+    [pi, host.context],
+    [omp, {}],
+  ] as const) {
     await expect(
       tool.execute(
         "references",
         { ...params, knownToolResults: ["bad"] },
         undefined,
         undefined,
-        {},
+        context,
       ),
     ).rejects.toThrow("Invalid arguments at /knownToolResults/0");
-  }
-  for (const tool of [pi, omp]) {
-    expect(await tool.execute("references", params, undefined, undefined, {})).toEqual(expected);
+    expect(await tool.execute("references", params, undefined, undefined, context)).toEqual(
+      expected,
+    );
   }
 });
 

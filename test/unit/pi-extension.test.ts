@@ -1,12 +1,9 @@
-import type {
-  AgentToolResult,
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vite-plus/test";
 import sessionsExtension from "../../extensions/pi/sessions";
 import type * as SessionsTools from "../../src/tool-operations.ts";
 import { readTool } from "../../src/tools.ts";
+import { loadPiExtension, type PiTestHost } from "./fixtures/pi-host.ts";
 
 const sessionsMock = vi.hoisted(() => ({
   allSources: vi.fn(),
@@ -37,45 +34,38 @@ vi.mock("../../src/sources/index.ts", () => ({
   },
 }));
 
-interface CapturedRuntime {
-  readonly toolNames: () => string[];
-  readonly getTool: (name: string) => unknown;
-}
-
-interface NamedTool {
-  readonly name: string;
-}
-
 type ExecutableTool = {
   execute: (
     toolCallId: string,
     params: Readonly<Record<string, unknown>>,
-    signal: unknown,
-    onUpdate: undefined,
-    ctx: unknown,
   ) => Promise<AgentToolResult<unknown>>;
 };
 
-async function loadExtension(): Promise<CapturedRuntime> {
-  const tools = new Map<string, unknown>();
-  const runtime: CapturedRuntime = {
-    toolNames: () => [...tools.keys()],
-    getTool: (name) => tools.get(name),
-  };
-  const pi = {
-    registerTool(definition: NamedTool) {
-      tools.set(definition.name, definition);
-    },
-    on() {},
-  };
-  await sessionsExtension(pi as unknown as ExtensionAPI);
-  return runtime;
+/** What the tests see of a loaded extension. */
+interface LoadedExtension {
+  readonly tools: PiTestHost["tools"];
+  /** A registered tool, run with the context Pi's runner hands out. */
+  run(name: string): ExecutableTool;
 }
 
-function tool(runtime: Readonly<CapturedRuntime>, name: string): ExecutableTool {
-  const definition = runtime.getTool(name);
-  expect(definition).toBeDefined();
-  return definition as ExecutableTool;
+/* The extension as a Pi session loads it. */
+async function loadExtension(): Promise<LoadedExtension> {
+  const host = await loadPiExtension(sessionsExtension);
+  return {
+    tools: host.tools,
+    run(name) {
+      const definition = host.tool(name);
+      return {
+        execute: async (id, params) =>
+          definition.execute(id, params as never, undefined, undefined, host.context),
+      };
+    },
+  };
+}
+
+/* A registered tool of the loaded extension. */
+function tool(loaded: Readonly<Pick<LoadedExtension, "run">>, name: string): ExecutableTool {
+  return loaded.run(name);
 }
 
 const session = {
@@ -106,12 +96,12 @@ const session = {
 describe("Pi extension", () => {
   it("registers the bounded discovery and reading tools", async () => {
     const runtime = await loadExtension();
-    expect(runtime.toolNames().sort()).toEqual([
+    expect([...runtime.tools.keys()].sort()).toEqual([
       "sessions_list",
       "sessions_read",
       "sessions_sources",
     ]);
-    const list = runtime.getTool("sessions_list") as {
+    const list = runtime.tools.get("sessions_list") as {
       parameters: { properties?: { sources?: { maxItems?: number } } };
     };
     expect(list.parameters.properties?.sources?.maxItems).toBe(12);
@@ -123,13 +113,7 @@ describe("Pi extension", () => {
       { name: "claude", available: () => false },
     ]);
 
-    const result = await tool(await loadExtension(), "sessions_sources").execute(
-      "test",
-      {},
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_sources").execute("test", {});
 
     expect(result.details).toEqual({
       sources: [
@@ -143,13 +127,11 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([session, { ...session, id: "session-2" }]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: " codex ", path: " /tmp/codex ", limit: 1 },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: " codex ",
+      path: " /tmp/codex ",
+      limit: 1,
+    });
 
     expect(sessionsMock.create).toHaveBeenCalledWith("codex", { path: "/tmp/codex" });
     expect(result.details).toEqual({
@@ -198,13 +180,9 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: "codex" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: "codex",
+    });
 
     expect((result.details as SessionsTools.ListDetails).sessions[0]?.snippet).toBe(
       "fix the flaky retry test",
@@ -215,13 +193,9 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([{ ...session, messages: [session.messages[1]] }]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: "gemini" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: "gemini",
+    });
 
     expect((result.details as SessionsTools.ListDetails).sessions[0]?.snippet).toBe("second");
   });
@@ -242,13 +216,9 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: "codex" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: "codex",
+    });
 
     const snippet = (result.details as SessionsTools.ListDetails).sessions[0]?.snippet;
     expect(snippet).toHaveLength(80);
@@ -269,13 +239,9 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: "codex" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: "codex",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text).toBe("session-1\t1 messages\t1970-01-01T00:00:01.000Z\tno cwd");
@@ -285,7 +251,7 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([session]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
     const runtime = await loadExtension();
-    expect(runtime.getTool("sessions_read")).toMatchObject({
+    expect(runtime.tools.get("sessions_read")).toMatchObject({
       parameters: {
         properties: {
           since: { type: "string" },
@@ -293,18 +259,12 @@ describe("Pi extension", () => {
         },
       },
     });
-    const result = await tool(runtime, "sessions_read").execute(
-      "test",
-      {
-        source: "codex",
-        sessionId: "session-1",
-        since: "1970-01-01T00:00:02Z",
-        until: "1970-01-01T00:00:02Z",
-      },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(runtime, "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+      since: "1970-01-01T00:00:02Z",
+      until: "1970-01-01T00:00:02Z",
+    });
     expect(
       result.content.map((item) => (item.type === "text" ? item.text : "")).join(""),
     ).toContain("second");
@@ -319,13 +279,12 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([session]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "codex", sessionId: "session-1", offset: 1, limit: 1 },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+      offset: 1,
+      limit: 1,
+    });
 
     expect(result.details).toEqual({
       source: "codex",
@@ -343,7 +302,7 @@ describe("Pi extension", () => {
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
     const list = tool(await loadExtension(), "sessions_list");
     const render = async (params: Readonly<Record<string, unknown>>) =>
-      (await list.execute("test", params, undefined, undefined, {} as ExtensionContext)).content
+      (await list.execute("test", params)).content
         .map((item) => (item.type === "text" ? item.text : ""))
         .join("");
 
@@ -368,13 +327,9 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_list").execute(
-      "test",
-      { source: "mastra" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_list").execute("test", {
+      source: "mastra",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text).toBe("session-1\t2 messages\tunknown\tno cwd\tfirst");
@@ -385,7 +340,7 @@ describe("Pi extension", () => {
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
     const read = tool(await loadExtension(), "sessions_read");
     const render = async (params: Readonly<Record<string, unknown>>) =>
-      (await read.execute("test", params, undefined, undefined, {} as ExtensionContext)).content
+      (await read.execute("test", params)).content
         .map((item) => (item.type === "text" ? item.text : ""))
         .join("");
 
@@ -400,13 +355,10 @@ describe("Pi extension", () => {
     sessionsMock.list.mockResolvedValue([{ ...session, messages: [session.messages[0], broken] }]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "codex", sessionId: "session-1" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text).toContain("[1970-01-01T00:00:01.000Z] user");
@@ -436,13 +388,10 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "claude", sessionId: "session-1" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "claude",
+      sessionId: "session-1",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text).toContain("[thinking] weighing options");
@@ -456,13 +405,10 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "codex", sessionId: "session-1" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text).toBe("[1970-01-01T00:00:01.000Z] user\n");
@@ -483,13 +429,10 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "codex", sessionId: "session-1" },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+    });
     const text = result.content.map((item) => (item.type === "text" ? item.text : "")).join("");
 
     expect(text.length).toBeLessThanOrEqual(20_000);
@@ -521,13 +464,11 @@ describe("Pi extension", () => {
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
     const read = tool(await loadExtension(), "sessions_read");
 
-    const first = await read.execute(
-      "test",
-      { source: "codex", sessionId: "session-1", maxChars: 1_000 },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const first = await read.execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+      maxChars: 1_000,
+    });
     const firstText = first.content.map((item) => (item.type === "text" ? item.text : "")).join("");
     const nextPosition = (first.details as Record<string, unknown>)["nextPosition"] as
       | { message: number; block: number; character: number }
@@ -540,13 +481,12 @@ describe("Pi extension", () => {
     const firstBody = firstText.slice(header.length, firstText.indexOf("\n\n[output truncated]"));
     expect(firstBody).toBe(hugeText.slice(0, nextPosition?.character));
 
-    const second = await read.execute(
-      "test",
-      { source: "codex", sessionId: "session-1", maxChars: 1_000, position: nextPosition },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const second = await read.execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+      maxChars: 1_000,
+      position: nextPosition,
+    });
     const secondText = second.content
       .map((item) => (item.type === "text" ? item.text : ""))
       .join("");
@@ -572,13 +512,11 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "codex", sessionId: "session-1", maxChars: 1_001 },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "codex",
+      sessionId: "session-1",
+      maxChars: 1_001,
+    });
     const position = (result.details as SessionsTools.ReadDetails).nextPosition;
 
     expect(position?.character).toBeGreaterThan(0);
@@ -601,13 +539,11 @@ describe("Pi extension", () => {
     ]);
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
-    const result = await tool(await loadExtension(), "sessions_read").execute(
-      "test",
-      { source: "mastra", sessionId: "session-1", maxChars: 1_000 },
-      undefined,
-      undefined,
-      {} as ExtensionContext,
-    );
+    const result = await tool(await loadExtension(), "sessions_read").execute("test", {
+      source: "mastra",
+      sessionId: "session-1",
+      maxChars: 1_000,
+    });
     const position = (result.details as SessionsTools.ReadDetails).nextPosition;
 
     expect(position).toMatchObject({ message: 0, block: 0 });
@@ -622,27 +558,15 @@ describe("Pi extension", () => {
     const read = tool(await loadExtension(), "sessions_read");
 
     await expect(
-      read.execute(
-        "test",
-        {
-          source: "codex",
-          sessionId: "session-1",
-          offset: 0,
-          position: { message: 0, block: 0, character: 0 },
-        },
-        undefined,
-        undefined,
-        {} as ExtensionContext,
-      ),
+      read.execute("test", {
+        source: "codex",
+        sessionId: "session-1",
+        offset: 0,
+        position: { message: 0, block: 0, character: 0 },
+      }),
     ).rejects.toThrow("Use either offset or position");
     await expect(
-      read.execute(
-        "test",
-        { source: "codex", sessionId: "session-1", maxChars: 999 },
-        undefined,
-        undefined,
-        {} as ExtensionContext,
-      ),
+      read.execute("test", { source: "codex", sessionId: "session-1", maxChars: 999 }),
     ).rejects.toThrow("Invalid arguments at /maxChars: must be >= 1000");
     await expect(
       readTool.execute({ source: "codex", sessionId: "session-1", maxChars: 999 }, {}),
@@ -654,13 +578,10 @@ describe("Pi extension", () => {
     sessionsMock.create.mockReturnValue({ list: sessionsMock.list, available: () => true });
 
     await expect(
-      tool(await loadExtension(), "sessions_read").execute(
-        "test",
-        { source: "codex", sessionId: "missing" },
-        undefined,
-        undefined,
-        {} as ExtensionContext,
-      ),
+      tool(await loadExtension(), "sessions_read").execute("test", {
+        source: "codex",
+        sessionId: "missing",
+      }),
     ).rejects.toThrow('Session not found: codex:"missing"');
   });
 });
