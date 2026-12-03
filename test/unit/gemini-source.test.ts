@@ -688,6 +688,19 @@ describe("GeminiSource .jsonl chats", () => {
     expect(read.messages.map((m) => m.blocks[0]?.text)).toEqual(["hey"]);
   });
 
+  it("resumes past a patch or rewind that only touches new messages", async () => {
+    const path = writeLog("chat.jsonl", [header, user]);
+    const source = new GeminiSource(tempDir);
+    const first = await source.resume(path);
+    const more = { ...reply, id: "3", content: "more" };
+    const tail = [reply, { $patch: { id: "2", content: "hey" } }, more, { $rewindTo: "3" }];
+    writeFileSync(path, tail.map((line) => `${JSON.stringify(line)}\n`).join(""), { flag: "a" });
+    const second = await source.resume(path, { position: first.position });
+
+    expect(second.restarted).toBe(false);
+    expect(second.messages.map((m) => m.blocks[0]?.text)).toEqual(["hey"]);
+  });
+
   it("resumes a rewritten message from the top", async () => {
     const path = writeLog("chat.jsonl", [header, user, reply]);
     const source = new GeminiSource(tempDir);

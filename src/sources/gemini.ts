@@ -249,11 +249,12 @@ class ChatLog {
    * @returns {boolean} True for a rewind, patch, full list or an older message written again.
    */
   edits(line: ChatRecord, before: number): boolean {
-    if (typeof line.id !== "string") {
-      return line.$rewindTo !== undefined || line.$patch !== undefined || !!messageList(line);
+    if (messageList(line)) return true;
+    if (typeof line.$rewindTo === "string") {
+      const at = this.messages.get(line.$rewindTo);
+      return at === undefined || at.line < before;
     }
-    const old = this.messages.get(line.id);
-    return old !== undefined && old.line < before;
+    return patchTargets(line).some((id) => (this.messages.get(id)?.line ?? before) < before);
   }
 
   /**
@@ -333,6 +334,22 @@ class ChatLog {
       this.messages.set(id, message);
     }
   }
+}
+
+/**
+ * Ids a line writes or a `$patch` touches.
+ * @param line - A parsed line of the chat.
+ * @returns {string[]} Message ids.
+ */
+function patchTargets(line: ChatRecord): string[] {
+  if (!isRecord(line.$patch)) return typeof line.id === "string" ? [line.id] : [];
+  const patch = line.$patch;
+  const ids: unknown[] = [patch.id];
+  for (const key of ["updates", "removeIds", "orderIds"]) {
+    const list: unknown = patch[key];
+    if (Array.isArray(list)) ids.push(...(list as readonly unknown[]));
+  }
+  return ids.flatMap((id) => scalarText(isRecord(id) ? id.id : id) ?? []);
 }
 
 /**
