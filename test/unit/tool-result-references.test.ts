@@ -191,7 +191,8 @@ it("returns the same references through MCP text and both registered extensions"
       ctx?: unknown,
     ) => Promise<ToolResult<unknown>>;
   }
-  const pi = (await loadPiExtension(piExtension)).tool("sessions_read") as unknown as CapturedTool;
+  const host = await loadPiExtension(piExtension);
+  const pi = host.tool("sessions_read") as unknown as CapturedTool;
   const tools = new Map<string, CapturedTool>();
   await ompExtension({
     registerTool(tool: CapturedTool) {
@@ -209,19 +210,22 @@ it("returns the same references through MCP text and both registered extensions"
   expect(
     accepts({ ...params, knownToolResults: Array.from({ length: 101 }, () => "0".repeat(64)) }),
   ).toBe(false);
-  for (const tool of [pi, omp]) {
+  for (const [tool, context] of [
+    [pi, host.context],
+    [omp, {}],
+  ] as const) {
     await expect(
       tool.execute(
         "references",
         { ...params, knownToolResults: ["bad"] },
         undefined,
         undefined,
-        {},
+        context,
       ),
     ).rejects.toThrow("Invalid arguments at /knownToolResults/0");
-  }
-  for (const tool of [pi, omp]) {
-    expect(await tool.execute("references", params, undefined, undefined, {})).toEqual(expected);
+    expect(await tool.execute("references", params, undefined, undefined, context)).toEqual(
+      expected,
+    );
   }
 });
 

@@ -413,9 +413,11 @@ describe("session listing across harnesses", () => {
         ) => Promise<unknown>;
       }
     >();
+    let context: unknown = {};
     if (harness === "pi") {
-      for (const [name, definition] of (await loadPiExtension(piExtension)).tools)
-        tools.set(name, definition);
+      const host = await loadPiExtension(piExtension);
+      for (const [name, definition] of host.tools) tools.set(name, definition);
+      context = host.context;
     } else {
       await ompExtension({
         typebox: { Type: { Unsafe: (schema: unknown) => schema } },
@@ -433,7 +435,7 @@ describe("session listing across harnesses", () => {
         { lastHours: 24, sources: ["pi", "codex"], limit: 1 },
         undefined,
         undefined,
-        {},
+        context,
       );
     expect(result).toMatchObject({
       details: { total: 4, sessions: [{ source: "codex", id: "future" }] },
