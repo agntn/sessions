@@ -433,6 +433,75 @@ describe("GeminiSource storage migration", () => {
   });
 });
 
+describe("GeminiSource storage migration on Windows", () => {
+  const windowsHash = createHash("sha256").update("C:\\Work\\App").digest("hex");
+  const chat = (messages: readonly string[], projectHash = windowsHash) => ({
+    projectHash,
+    messages: messages.map((content, index) => ({
+      type: index % 2 ? "gemini" : "user",
+      timestamp: `2026-03-10T10:00:0${index}Z`,
+      content,
+    })),
+  });
+
+  /* The hash keeps the path's case, `.project_root` doesn't. */
+  function migrate(named = chat(["hi", "hello"])): void {
+    writeChat(windowsHash, "session-abc.json", chat(["hi", "hello"]));
+    writeChat("app", "session-abc.json", named);
+    writeFileSync(join(tempDir, "app", ".project_root"), "c:\\work\\app");
+  }
+
+  it("reads the copy once when its chat records the hashed folder", async () => {
+    migrate();
+    const source = new GeminiSource(tempDir);
+
+    expect((await collect(source)).map((m) => m.context?.cwd)).toEqual([
+      "c:\\work\\app",
+      "c:\\work\\app",
+    ]);
+    expect((await source.files()).map((file) => file.path)).toEqual([
+      join(tempDir, "app", "chats", "session-abc.json"),
+    ]);
+  });
+
+  it("still skips the stale hashed chat after the session went on in the copy", async () => {
+    migrate(chat(["hi", "hello", "more", "sure"]));
+
+    const msgs = await collect(new GeminiSource(tempDir));
+    expect(msgs.map((m) => m.blocks[0].text)).toEqual(["hi", "hello", "more", "sure"]);
+  });
+
+  it("matches a copy without a recorded hash by its bytes", async () => {
+    const { projectHash: _, ...bare } = chat(["hi", "hello"]);
+    writeChat(windowsHash, "session-abc.json", bare);
+    writeChat("app", "session-abc.json", bare);
+
+    expect((await new GeminiSource(tempDir).files()).map((file) => file.path)).toEqual([
+      join(tempDir, "app", "chats", "session-abc.json"),
+    ]);
+  });
+
+  it("lists past a hashed chat it can't read", async () => {
+    const { projectHash: _, ...bare } = chat(["hi", "hello"]);
+    writeChat("app", "session-abc.json", bare);
+    mkdirSync(join(tempDir, windowsHash, "chats"), { recursive: true });
+    symlinkSync(
+      join(tempDir, "gone.json"),
+      join(tempDir, windowsHash, "chats", "session-abc.json"),
+    );
+
+    expect((await new GeminiSource(tempDir).files()).map((file) => file.sessionId)).toEqual([
+      "session-abc",
+    ]);
+  });
+
+  it("keeps both when the named chat belongs to another project", async () => {
+    migrate(chat(["hi", "hello"], "f".repeat(64)));
+
+    expect(await new GeminiSource(tempDir).files()).toHaveLength(2);
+  });
+});
+
 describe("GeminiSource onRecord", () => {
   it("hands over info entries it skips, each before its message", async () => {
     const info = { type: "info", content: "Switched model" };
