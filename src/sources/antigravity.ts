@@ -304,15 +304,18 @@ async function openSteps(path: string): Promise<DatabaseSync | undefined> {
   return undefined;
 }
 
+/** Every column a conversation is read from, so a different schema fails before any step. */
+const STEPS = "SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx";
+
 /**
- * Whether `steps` exists. A non-SQLite file only fails here.
+ * Whether the steps query compiles. A non-SQLite file or another schema fails here.
  * @param db - An open database.
- * @returns {boolean} Whether `steps` exists.
+ * @returns {boolean} Whether the conversation can be read.
  */
 function hasSteps(db: Readonly<DatabaseSync>): boolean {
   try {
-    const sql = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'steps'";
-    return db.prepare(sql).get() !== undefined;
+    db.prepare(STEPS);
+    return true;
   } catch {
     return false;
   }
@@ -324,10 +327,7 @@ function hasSteps(db: Readonly<DatabaseSync>): boolean {
  * @yields {Step} Each step.
  */
 function* steps(db: Readonly<DatabaseSync>): Generator<Step> {
-  const rows = db
-    .prepare("SELECT step_type AS type, status, step_payload AS payload FROM steps ORDER BY idx")
-    .iterate();
-  for (const row of rows) {
+  for (const row of db.prepare(STEPS).iterate()) {
     yield { type: Number(row.type), status: Number(row.status), fields: wireFields(row.payload) };
   }
 }

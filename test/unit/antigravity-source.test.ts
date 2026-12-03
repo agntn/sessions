@@ -292,6 +292,9 @@ describe("Antigravity source", () => {
     conversation("b", [userInput(1, "second")]);
     writeFileSync(join(directory, "conversations", "broken.db"), "not sqlite");
     new DatabaseSync(join(directory, "conversations", "empty.db")).close();
+    const other = new DatabaseSync(join(directory, "conversations", "other.db"));
+    other.exec("CREATE TABLE steps (idx integer PRIMARY KEY, kind integer)");
+    other.close();
 
     expect((await read()).map((item) => item.sessionId)).toEqual(["a", "b"]);
     expect((await read({ sessionId: "b" })).map((item) => item.blocks[0]?.text)).toEqual([
