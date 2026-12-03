@@ -5,6 +5,7 @@ import { realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { SourceData } from "../core/errors.ts";
 import { SourcePathError, UnknownSourceError } from "../core/errors.ts";
+import { AntigravitySource } from "./antigravity.ts";
 import { ClaudeSource } from "./claude.ts";
 import { CodexSource } from "./codex.ts";
 import { GeminiSource } from "./gemini.ts";
@@ -34,6 +35,7 @@ type SourceOptionsInput = Readonly<Omit<SourceOptions, "paths">> & {
 type AdapterFactory = (options?: SourceOptionsInput) => Source;
 
 const adapters: Record<string, AdapterFactory> = {
+  antigravity: (options) => new AntigravitySource(options?.path),
   claude: (options) => new ClaudeSource(options?.path),
   codex: (options) => new CodexSource(options?.paths?.length ? options.paths : options?.path),
   gemini: (options) => new GeminiSource(options?.path),

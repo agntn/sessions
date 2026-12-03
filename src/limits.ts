@@ -10,6 +10,6 @@ export const MAX_OUTPUT_CHARS = 100_000;
 /** Values per read filter list. */
 export const MAX_FILTER_VALUES = 50;
 /** One name per harness. */
-export const MAX_SOURCES = 12;
+export const MAX_SOURCES = 13;
 /** Digests a read can swap for references. */
 export const MAX_KNOWN_TOOL_RESULTS = 100;

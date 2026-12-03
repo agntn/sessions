@@ -33,6 +33,7 @@ afterEach(() => {
 describe("public harness registry", () => {
   it("exposes every supported harness through session readers", () => {
     expect(sources()).toEqual([
+      "antigravity",
       "claude",
       "codex",
       "gemini",
