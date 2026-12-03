@@ -655,6 +655,42 @@ describe("GeminiSource .jsonl chats", () => {
     expect(second.messages[0]?.blocks).toEqual([{ type: "text", text: "hello" }]);
   });
 
+  it("hands every line to onRecord, each message on the line that wrote it", async () => {
+    const stale = { ...reply, content: "hel" };
+    const set = { $set: { lastUpdated: "2026-05-10T11:15:02Z" } };
+    const path = writeLog("chat.jsonl", [header, user, stale, set, reply]);
+
+    const seen: (SourceRecord | Message)[] = [];
+    for await (const message of new GeminiSource(tempDir).read({
+      onRecord: (record) => seen.push(record),
+    })) {
+      seen.push(message);
+    }
+
+    const [hi, hello] = seen.filter((entry) => !("raw" in entry));
+    const record = { source: "gemini", sessionId: "chat", file: path };
+    expect(seen).toEqual([
+      { ...record, raw: header },
+      { ...record, raw: user, message: hi },
+      { ...record, raw: stale },
+      { ...record, raw: set },
+      { ...record, raw: reply, message: hello },
+      hi,
+      hello,
+    ]);
+  });
+
+  it("resumes a rewritten message from the top", async () => {
+    const path = writeLog("chat.jsonl", [header, user, reply]);
+    const source = new GeminiSource(tempDir);
+    const first = await source.resume(path);
+    writeFileSync(path, `${JSON.stringify({ ...reply, content: "bye" })}\n`, { flag: "a" });
+    const second = await source.resume(path, { position: first.position });
+
+    expect(second.restarted).toBe(true);
+    expect(second.messages.map((m) => m.blocks[0]?.text)).toEqual(["hi", "bye"]);
+  });
+
   it("skips lines that won't parse", async () => {
     const path = writeLog("chat.jsonl", [header, user]);
     writeFileSync(path, `${JSON.stringify(user).slice(0, 10)}\n${JSON.stringify(reply)}`, {

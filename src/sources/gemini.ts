@@ -231,35 +231,60 @@ function* walkChatFiles(dir: string, sessionId?: string): Generator<ChatFile> {
 
 type ChatRecord = Readonly<Record<string, unknown>>;
 
+/** A message as the log holds it, with the line that last wrote it. */
+interface LoggedMessage {
+  readonly entry: ChatRecord;
+  readonly line: number;
+}
+
 /** A `.jsonl` chat replayed the way Gemini CLI loads it: later lines edit earlier ones. */
 class ChatLog {
-  private readonly messages = new Map<string, ChatRecord>();
+  private readonly messages = new Map<string, LoggedMessage>();
+  private line = -1;
 
   /**
-   * Applies one line.
+   * Whether the next line changes a message written before a line.
+   * @param line - The next parsed line.
+   * @param before - First line not handed out yet.
+   * @returns {boolean} True for a rewind, patch, full list or an older message written again.
+   */
+  edits(line: ChatRecord, before: number): boolean {
+    if (typeof line.id !== "string") {
+      return line.$rewindTo !== undefined || line.$patch !== undefined || !!messageList(line);
+    }
+    const old = this.messages.get(line.id);
+    return old !== undefined && old.line < before;
+  }
+
+  /**
+   * Applies the next line.
    * @param line - A parsed line of the chat.
    */
   take(line: ChatRecord): void {
+    this.line++;
     if (typeof line.$rewindTo === "string") this.rewind(line.$rewindTo);
     else if (isRecord(line.$patch)) this.patch(line.$patch);
-    else if (typeof line.id === "string") this.messages.set(line.id, line);
-    else if (isRecord(line.$set) && Array.isArray(line.$set.messages)) {
-      this.messages.clear();
-      this.add(line.$set.messages);
-    } else if (typeof line.sessionId === "string") this.add(line.messages);
+    else if (typeof line.id === "string") this.set(line.id, line);
+    else this.replace(messageList(line));
   }
 
-  /** @returns {ChatRecord[]} The messages left, in order. */
-  entries(): ChatRecord[] {
-    return [...this.messages.values()];
+  /**
+   * @param from - First line that counts.
+   * @returns {LoggedMessage[]} The messages left, in order, last written at or after that line.
+   */
+  logged(from: number): LoggedMessage[] {
+    return [...this.messages.values()].filter((message) => message.line >= from);
   }
 
-  private add(messages: unknown): void {
-    if (!Array.isArray(messages)) return;
+  private set(id: string, entry: ChatRecord): void {
+    this.messages.set(id, { entry, line: this.line });
+  }
+
+  private replace(messages: readonly unknown[] | undefined): void {
+    if (!messages) return;
+    this.messages.clear();
     for (const message of messages) {
-      if (isRecord(message) && typeof message.id === "string") {
-        this.messages.set(message.id, message);
-      }
+      if (isRecord(message) && typeof message.id === "string") this.set(message.id, message);
     }
   }
 
@@ -284,9 +309,9 @@ class ChatLog {
 
   private update(update: ChatRecord): void {
     const id = scalarText(update.id) ?? "";
-    const message = this.messages.get(id);
+    const message = this.messages.get(id)?.entry;
     if (!message) return;
-    this.messages.set(id, {
+    this.set(id, {
       ...message,
       ...(update.content === undefined ? {} : { content: update.content }),
       ...patchedToolCalls(message, update.toolCalls),
@@ -311,6 +336,17 @@ class ChatLog {
 }
 
 /**
+ * The full message list a header or `$set` line carries.
+ * @param line - A parsed line of the chat.
+ * @returns {readonly unknown[] | undefined} The list, when the line has one.
+ */
+function messageList(line: ChatRecord): readonly unknown[] | undefined {
+  const holder = isRecord(line.$set) ? line.$set : line;
+  if (holder === line && typeof line.sessionId !== "string") return undefined;
+  return Array.isArray(holder.messages) ? holder.messages : undefined;
+}
+
+/**
  * Tool results a `$patch` filled in after the call was written.
  * @param message - The reply holding the calls.
  * @param patches - The patch's `toolCalls`.
@@ -331,22 +367,57 @@ function patchedToolCalls(message: ChatRecord, patches: unknown): Partial<ChatRe
 }
 
 /**
+ * The lines of a `.jsonl` chat that parse, or nothing when it won't read.
+ * @param path - Chat file.
+ * @returns {ChatRecord[] | undefined} One record per line.
+ */
+function chatLines(path: string): ChatRecord[] | undefined {
+  try {
+    const lines = readFileSync(path, "utf-8").split("\n");
+    return lines.flatMap((line): ChatRecord[] => {
+      const record = parseJsonRecord(line);
+      return record ? [record] : [];
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/** A `.jsonl` chat folded from a resume point. */
+interface FoldedLog {
+  /** Messages to hand out, in final order. */
+  readonly kept: readonly LoggedMessage[];
+  /** First line to hand to `onRecord`. */
+  readonly from: number;
+  /** Whether a new line changed a message handed out before, so the read starts over. */
+  readonly edited: boolean;
+}
+
+/**
+ * Folds a chat's lines, keeping what a read from line `from` hands out.
+ * @param lines - The chat's lines.
+ * @param from - First line a resume hasn't handed out, 0 for a full read.
+ * @returns {FoldedLog} The messages, the first line and whether the read starts over.
+ */
+function foldLines(lines: readonly ChatRecord[], from: number): FoldedLog {
+  const log = new ChatLog();
+  let edited = false;
+  for (const [index, line] of lines.entries()) {
+    if (index >= from && !edited) edited = log.edits(line, from);
+    log.take(line);
+  }
+  const start = edited ? 0 : from;
+  return { kept: log.logged(start), from: start, edited };
+}
+
+/**
  * The entries of a chat file, or nothing when it won't parse, say mid-rewrite.
  * @param path - Chat file.
- * @returns {unknown[] | undefined} Its messages.
+ * @returns {unknown[] | undefined} Its `messages`.
  */
 function chatEntries(path: string): unknown[] | undefined {
   try {
-    const text = readFileSync(path, "utf-8");
-    if (path.endsWith(".jsonl")) {
-      const log = new ChatLog();
-      for (const line of text.split("\n")) {
-        const record = parseJsonRecord(line);
-        if (record) log.take(record);
-      }
-      return log.entries();
-    }
-    const data = parseJson(text);
+    const data = parseJson(readFileSync(path, "utf-8"));
     return isRecord(data) && Array.isArray(data.messages) ? data.messages : undefined;
   } catch {
     return undefined;
@@ -427,19 +498,69 @@ export class GeminiSource implements Source {
   }
 
   /**
-   * Gemini rewrites a chat file whole, so its position counts entries.
+   * A `.jsonl` chat: every line to `onRecord` in file order, then the messages in final order.
+   * @param file - The chat.
+   * @param log - The chat folded from where the read starts.
+   * @param onRecord - Record hook.
+   * @returns {Message[]} The messages.
+   */
+  private readLog(
+    file: ChatFile,
+    log: Readonly<FoldedLog> & { readonly lines: readonly ChatRecord[] },
+    onRecord?: SourceReadOptions["onRecord"],
+  ): Message[] {
+    const sessionId = sessionIdFromPath(file.path);
+    const messages: Message[] = [];
+    const written = new Map<number, Message>();
+    for (const { entry, line } of log.kept) {
+      const message = this.messageFromEntry(entry, sessionId, file);
+      if (!message) continue;
+      messages.push(message);
+      if (log.lines[line] === entry) written.set(line, message);
+    }
+    for (const [index, raw] of log.lines.entries()) {
+      if (index < log.from) continue;
+      const message = written.get(index);
+      onRecord?.({
+        source: this.name,
+        sessionId,
+        file: file.path,
+        raw,
+        ...(message && { message }),
+      });
+    }
+    return messages;
+  }
+
+  /**
+   * A `.jsonl` chat restarts when a new line edits an old message, a `.json` one when it shrinks.
    * @param path - Chat file from `files()`.
    * @param options - Position and record hook.
    * @returns {Promise<SourceFileRead>} New messages and the next position.
    */
   async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {
-    const entries = chatEntries(path);
-    const { start, position, restarted } = resumeItems(entries, options?.position);
     const file = {
       path,
       mtime: (await stat(path)).mtimeMs,
       ...projectRoot(dirname(dirname(path))),
     };
+    if (!path.endsWith(".jsonl")) return this.resumeJson(file, options);
+    const lines = chatLines(path) ?? [];
+    const { start, position, restarted } = resumeItems(lines, options?.position);
+    const log = foldLines(lines, start);
+    const messages = this.readLog(file, { ...log, lines }, options?.onRecord);
+    return { messages, position, restarted: restarted || log.edited };
+  }
+
+  /**
+   * Gemini rewrites a chat file whole, so its position counts entries.
+   * @param file - Chat file from `files()`.
+   * @param options - Position and record hook.
+   * @returns {SourceFileRead} New messages and the next position.
+   */
+  private resumeJson(file: ChatFile, options?: SourceResumeOptions): SourceFileRead {
+    const entries = chatEntries(file.path);
+    const { start, position, restarted } = resumeItems(entries, options?.position);
     const messages = [
       ...this.readFile(file, { entries: entries?.slice(start) ?? [], onRecord: options?.onRecord }),
     ];
@@ -464,6 +585,14 @@ export class GeminiSource implements Source {
     const files = [...walkChatFiles(this.geminiDir, options?.sessionId || undefined)].sort(
       (left, right) => left.mtime - right.mtime,
     );
-    for (const file of files) yield* this.readFile(file, { onRecord: options?.onRecord });
+    const onRecord = options?.onRecord;
+    for (const file of files) {
+      if (!file.path.endsWith(".jsonl")) {
+        yield* this.readFile(file, { onRecord });
+        continue;
+      }
+      const lines = chatLines(file.path) ?? [];
+      yield* this.readLog(file, { ...foldLines(lines, 0), lines }, onRecord);
+    }
   }
 }
