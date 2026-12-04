@@ -39,17 +39,40 @@ function servesSource(argv: readonly string[]): boolean {
   );
 }
 
-/** Serves `src/mcp.ts` over stdio, to 2025 and 2026 clients alike. */
-async function serveSource(): Promise<void> {
-  const module: unknown = await import(sourceMcp.href);
-  if (!isMcpModule(module)) throw new TypeError(`${sourceMcpPath} has no createMcpServer`);
-  const { serveStdio } = await import("@agntn/tools/stdio");
-  serveStdio(() => module.createMcpServer());
+/**
+ * A checkout installed without devDependencies has no MCP server peer, and `runCli` names it.
+ *
+ * @param error - What importing the server threw.
+ * @returns {boolean} Whether the peer itself was missing.
+ */
+function lacksMcpServer(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "ERR_MODULE_NOT_FOUND" &&
+    error.message.includes("'@modelcontextprotocol/server'")
+  );
+}
+
+/**
+ * Serves `src/mcp.ts` over stdio, to 2025 and 2026 clients alike.
+ *
+ * @returns {Promise<boolean>} Whether it started, which it can't without the MCP peer.
+ */
+async function serveSource(): Promise<boolean> {
+  try {
+    const module: unknown = await import(sourceMcp.href);
+    if (!isMcpModule(module)) throw new TypeError(`${sourceMcpPath} has no createMcpServer`);
+    const { serveStdio } = await import("@agntn/tools/stdio");
+    serveStdio(() => module.createMcpServer());
+    return true;
+  } catch (error) {
+    if (lacksMcpServer(error)) return false;
+    throw error;
+  }
 }
 
 const argv = process.argv.slice(2);
-if (servesSource(argv)) {
-  await serveSource();
-} else {
+if (!servesSource(argv) || !(await serveSource())) {
   await (await import("./cli-run.ts")).runSessionsCli(argv);
 }

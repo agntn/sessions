@@ -195,11 +195,14 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     expect(loadedBundle(loaded, copy)).toBe(false);
   });
 
-  it("names the missing MCP server package in the npm package", async () => {
+  it.each([
+    { layout: "the npm package", extra: [] },
+    { layout: "a checkout that serves src/", extra: ["src"] },
+  ])("names the missing MCP server package in $layout", async ({ extra }) => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       readonly files: readonly string[];
     };
-    const copy = copyOf(tmpdir(), [...manifest.files, "package.json"]);
+    const copy = copyOf(tmpdir(), [...manifest.files, ...extra, "package.json"]);
     cpSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"), {
       recursive: true,
       dereference: true,
