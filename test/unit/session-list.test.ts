@@ -209,6 +209,23 @@ describe("session listing across harnesses", () => {
       expect(result.content[0]?.text).not.toContain("SECRET");
     });
 
+    it("redacts credentials from partial listings without hiding sessions that answered", async () => {
+      vi.spyOn(OpenCodeSource.prototype, "summaryWindow").mockRejectedValue(
+        new Error("Cannot read https://provider.example/sessions?api_key=synthetic-fixture-key"),
+      );
+      const result = await listSessions({ sources: ["pi", "opencode"], limit: 1 });
+      expect(result.details.sessions.map(({ source, id }) => [source, id])).toEqual([
+        ["pi", "updated"],
+      ]);
+      expect(result.details.failed).toEqual([
+        { source: "opencode", error: "Cannot read https://provider.example/REDACTED" },
+      ]);
+      expect(result.content[0]?.text).toContain(
+        "Unreadable, so missing here: opencode (Cannot read https://provider.example/REDACTED).",
+      );
+      expect(result.content[0]?.text).not.toContain("synthetic-fixture-key");
+    });
+
     it("cuts a long cause instead of repeating all of it", async () => {
       vi.spyOn(OpenCodeSource.prototype, "summaryWindow").mockRejectedValue(
         new Error("x".repeat(1000)),

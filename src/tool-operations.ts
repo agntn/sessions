@@ -10,7 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { sanitizeLine } from "@agntn/tools";
+import { causeText } from "@agntn/tools";
 import { assertDirectory } from "./core/cwd.ts";
 import type {
   Message,
@@ -1090,11 +1090,6 @@ function listingError(
   return new AggregateError(failures, `No source answered.${failedNotice(failed)}`);
 }
 
-/** How much of a failed source's cause the listing repeats. */
-const CAUSE_CHARS = 300;
-/** The excerpt `JSON.parse` quotes from the text it rejected. */
-const QUOTED_JSON_INPUT = /"[^]*"(?:\.\.\.)? is not valid JSON/g;
-
 /** A source that wouldn't list, with its name kept for the header. */
 class SourceError extends Error {
   readonly source: string;
@@ -1106,18 +1101,12 @@ class SourceError extends Error {
 }
 
 /**
- * Keeps the reader's words on one short line, minus what `JSON.parse` quotes.
+ * Keeps the reader's error on one line without repeating credentials.
  * @param error - A failed source listing.
  * @returns {FailedSource} The source and the message of its cause.
  */
 function failedSource(error: Readonly<SourceError>): FailedSource {
-  const { cause } = error;
-  const line = sanitizeLine(cause instanceof Error ? cause.message : String(cause)).replaceAll(
-    QUOTED_JSON_INPUT,
-    "input is not valid JSON",
-  );
-  const text = line.length > CAUSE_CHARS ? `${line.slice(0, CAUSE_CHARS).toWellFormed()}...` : line;
-  return { source: error.source, error: text };
+  return { source: error.source, error: causeText(error.cause) };
 }
 
 /**
