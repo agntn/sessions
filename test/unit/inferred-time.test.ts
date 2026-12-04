@@ -139,6 +139,35 @@ describe("inferred message times", () => {
     expect((await readSourceSession(source, "proof", 0, 10)).inferredExcluded).toBe(0);
   });
 
+  it("counts inferred skips only inside the part of a tail that fits", async () => {
+    const { file, params } = fixture("pi");
+    const records = [
+      { type: "session", id: "proof" },
+      { timestamp: instant, text: "x".repeat(1500) },
+      { text: "missing-time" },
+      { timestamp: instant, text: "newest" },
+    ].map(({ text, ...rest }) =>
+      text === undefined
+        ? rest
+        : {
+            type: "message",
+            message: { role: "user", content: [{ type: "text", text }] },
+            ...rest,
+          },
+    );
+    writeFileSync(file, records.map((row) => JSON.stringify(row)).join("\n"));
+    utimesSync(file, new Date(instant), new Date(instant));
+    const whole = await readSession({ ...params, ...bounds, fromEnd: true });
+    expect(whole.details.inferredExcluded).toBe(1);
+    const cut = await readSession({ ...params, ...bounds, fromEnd: true, maxChars: 1000 });
+    expect(cut.details).toMatchObject({
+      offset: 2,
+      inferredExcluded: 0,
+      dropped: { offset: 0, limit: 1 },
+    });
+    expect(cut.content[0]?.text).not.toContain("Skipped");
+  });
+
   it("tells a session with only inferred times from a quiet one", async () => {
     const quiet = fixture("pi");
     const inferred = fixture("openclaw", instant);

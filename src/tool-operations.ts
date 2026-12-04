@@ -40,7 +40,7 @@ import { createSource } from "./sources/index.ts";
 import {
   listSourceSessions,
   readSourceSession,
-  readSourceSessionTail,
+  readTail,
   type ToolMessageWindow,
   type ToolSessionSummary,
 } from "./tool-reader.ts";
@@ -837,6 +837,8 @@ interface SelectedWindow {
   readonly window: ToolMessageWindow;
   readonly position: ReadPosition;
   readonly details: Readonly<Pick<ReadDetails, "fromEnd">>;
+  /** Tail only: inferred skips before each message. */
+  readonly inferredBefore?: readonly number[];
 }
 
 /**
@@ -865,9 +867,9 @@ async function selectWindow(
   if (params.offset !== undefined || params.position !== undefined) {
     throw new RangeError("Use fromEnd without offset or position");
   }
-  const window = await readSourceSessionTail(source, sessionId, { limit, range });
+  const { window, inferredBefore } = await readTail(source, sessionId, { limit, range });
   const position = { message: window.indices[0] ?? 0, block: 0, character: 0 };
-  return { window, position, details: { fromEnd: true } };
+  return { window, position, details: { fromEnd: true }, inferredBefore };
 }
 
 /**
@@ -937,6 +939,7 @@ function renderPage(
 interface TailPage extends RenderedMessageWindow {
   readonly position: ReadPosition;
   readonly returned: number;
+  readonly inferredExcluded: number;
   readonly dropped?: { readonly offset: number; readonly limit: number };
 }
 
@@ -948,7 +951,7 @@ interface TailPage extends RenderedMessageWindow {
  * @param input - Header, limit, budget and whether filters picked the messages.
  * @returns {TailPage} The page and the messages it kept.
  */
-function tailFrom(window: RenderableWindow, start: number, input: Readonly<PageInput>): TailPage {
+function tailFrom(window: RenderableWindow, start: number, input: Readonly<TailInput>): TailPage {
   const kept = {
     ...window,
     messages: window.messages.slice(start),
@@ -957,10 +960,23 @@ function tailFrom(window: RenderableWindow, start: number, input: Readonly<PageI
   };
   const position = { message: kept.indices[0] ?? 0, block: 0, character: 0 };
   const notice = tailNotice(kept, input.filtered, window.indices.slice(0, start));
-  const page = renderPage(kept, position, { ...input, header: { ...input.header, notice } });
+  const skippedBefore = (input.inferredBefore[start] ?? 0) - (input.inferredBefore[0] ?? 0);
+  const inferredExcluded = input.header.window.inferredExcluded - skippedBefore;
+  const header = {
+    ...input.header,
+    notice,
+    position,
+    window: { ...input.header.window, inferredExcluded },
+  };
+  const page = renderPage(kept, position, { ...input, header });
   const offset = window.indices[0];
   const dropped = start && offset !== undefined ? { dropped: { offset, limit: start } } : {};
-  return { ...page, position, returned: kept.messages.length, ...dropped };
+  return { ...page, position, returned: kept.messages.length, inferredExcluded, ...dropped };
+}
+
+/** What fits a tail: the page input and the inferred skips before each message. */
+interface TailInput extends PageInput {
+  readonly inferredBefore: readonly number[];
 }
 
 /**
@@ -977,7 +993,8 @@ function headPage(
   input: Readonly<PageInput>,
 ): TailPage {
   const page = renderPage(window, position, input);
-  return { ...page, position: { ...position }, returned: window.messages.length };
+  const { inferredExcluded } = input.header.window;
+  return { ...page, position: { ...position }, returned: window.messages.length, inferredExcluded };
 }
 
 /**
@@ -987,7 +1004,7 @@ function headPage(
  * @param input - Header, limit, budget and whether filters picked the messages.
  * @returns {TailPage} The longest run of newest messages that fits.
  */
-function fitTail(window: RenderableWindow, input: Readonly<PageInput>): TailPage {
+function fitTail(window: RenderableWindow, input: Readonly<TailInput>): TailPage {
   const whole = tailFrom(window, 0, input);
   if (!whole.outputTruncated) return whole;
   let low = 1;
@@ -1551,8 +1568,8 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
     ? countWindow(window)
     : referenceWindow(window, params, known);
   const input = { header, limit, maxChars, filtered: !!range };
-  const output = selected.details.fromEnd
-    ? fitTail(renderable, input)
+  const output = selected.inferredBefore
+    ? fitTail(renderable, { ...input, inferredBefore: selected.inferredBefore })
     : headPage(renderable, selected.position, input);
 
   return {
@@ -1563,7 +1580,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
       offset: output.position.message,
       limit,
       ...listedFilter(bounds),
-      ...(bounds ? { inferredExcluded: window.inferredExcluded } : {}),
+      ...(bounds ? { inferredExcluded: output.inferredExcluded } : {}),
       ...filterDetails(window.matches, params.countOnly),
       ...selected.details,
       totalMessages: window.total,
