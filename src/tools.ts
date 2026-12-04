@@ -187,7 +187,7 @@ export const readTool = defineTool({
       fromEnd: Type.Optional(
         Type.Boolean({
           description:
-            "Read the last limit matching messages, oldest first, under their original indices. Time bounds apply first. Cannot be combined with offset or position.",
+            "Read the last limit matching messages, oldest first, under their original indices. Time bounds apply first. When they don't fit maxChars, the oldest drop out first and the header says how to read them. Cannot be combined with offset or position.",
         }),
       ),
       roles: Type.Optional(

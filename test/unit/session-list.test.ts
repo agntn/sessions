@@ -301,6 +301,7 @@ describe("session listing across harnesses", () => {
 
     const tail = await readSession({ source: "pi", sessionId: "long", fromEnd: true, limit: 2 });
     expect(tail.details).toMatchObject({ fromEnd: true, offset: 2, totalMessages: 4 });
+    expect(tail.details.dropped).toBeUndefined();
     expect(tail.content[0]?.text).toMatch(/^\[Last 2 messages of 4, from position 2\.\]\n/);
 
     const cut = await readSession({
@@ -310,14 +311,37 @@ describe("session listing across harnesses", () => {
       limit: 2,
       maxChars: 1000,
     });
-    expect(cut.details.outputTruncated).toBe(true);
-    const next = cut.details.nextPosition;
+    expect(cut.details).toMatchObject({
+      offset: 3,
+      returnedMessages: 1,
+      dropped: { offset: 2, limit: 1 },
+      outputTruncated: false,
+    });
+    expect(cut.details.nextPosition).toBeUndefined();
+    const cutText = cut.content[0]?.text ?? "";
+    expect(cutText).toMatch(
+      /^\[Last 1 message of 4, from position 3\.\]\n\[1 older message from position 2 didn't fit maxChars\. Read them with offset=2 and limit=1\.\]\n/,
+    );
+    expect(cutText).toContain("last");
+    expect(cutText).not.toContain("xx");
+    const older = await readSession({ source: "pi", sessionId: "long", offset: 2, limit: 1 });
+    expect(older.content[0]?.text.split("x").length).toBe(1501);
+    expect(older.details).toMatchObject({ returnedMessages: 1, outputTruncated: false });
+
+    const long = await readSession({
+      source: "pi",
+      sessionId: "long",
+      fromEnd: true,
+      limit: 1,
+      maxChars: 1000,
+      until: "2026-09-20T02:00:00Z",
+    });
+    expect(long.details).toMatchObject({ offset: 2, returnedMessages: 1, outputTruncated: true });
+    const next = long.details.nextPosition;
     expect(next).toMatchObject({ message: 2, block: 0 });
-    const rest = await readSession({ source: "pi", sessionId: "long", position: next, limit: 2 });
-    const joined = `${cut.content[0]?.text}${rest.content[0]?.text}`;
+    const rest = await readSession({ source: "pi", sessionId: "long", position: next, limit: 1 });
+    const joined = `${long.content[0]?.text}${rest.content[0]?.text}`;
     expect(joined.split("x").length - 1).toBe(1500);
-    expect(rest.content[0]?.text).toContain("last");
-    expect(rest.details.nextPosition).toBeUndefined();
 
     const bounded = await readSession({
       source: "pi",

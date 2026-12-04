@@ -477,6 +477,29 @@ export async function readSourceSessionTail(
   sessionId: string,
   options: Readonly<ToolTailOptions>,
 ): Promise<ToolMessageWindow> {
+  return (await readTail(source, sessionId, options)).window;
+}
+
+/** A tail and the inferred skips before each of its messages. */
+export interface ToolTail {
+  readonly window: ToolMessageWindow;
+  /** Inferred skips in the whole session before each tail message. */
+  readonly inferredBefore: readonly number[];
+}
+
+/**
+ * Reads a tail with the inferred skips before each message.
+ *
+ * @param source - Native harness source.
+ * @param sessionId - Exact native session identifier.
+ * @param options - Matching messages to keep, optional inclusive bounds and filters.
+ * @returns {Promise<ToolTail>} The tail and its running inferred counts.
+ */
+export async function readTail(
+  source: Readonly<Source>,
+  sessionId: string,
+  options: Readonly<ToolTailOptions>,
+): Promise<ToolTail> {
   const { limit, range } = options;
   validateWindow(0, limit, range);
   const selection = new ReadSelection(range);
@@ -498,11 +521,12 @@ export async function readSourceSessionTail(
       }
     }
   }
-  return {
+  const window = {
     total,
     messages,
     indices: marks.map((mark) => mark.index),
     inferredExcluded: tailInferred(marks, inferred),
     ...selection.details(marks.map((mark) => mark.blocks)),
   };
+  return { window, inferredBefore: marks.map((mark) => mark.inferred) };
 }
