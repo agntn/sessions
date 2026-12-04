@@ -32,10 +32,8 @@ class CapturedText {
 /** Writes its styling calls into the output, so a test sees what went where. */
 const theme = {
   fg: (color: string, text: string) => `${color}(${text})`,
-  styledSymbol: (symbol: string, color: string) => `${color}:${symbol}`,
+  symbol: (key: string) => key,
   spinnerFrames: ["frame-0"],
-  format: { bracketLeft: "[", bracketRight: "]" },
-  sep: { dot: " | " },
 } as unknown as Theme;
 
 /** What `hostContext` in `@agntn/tools` reads off OMP's `ctx`, for a host without a UI. */
@@ -183,14 +181,14 @@ describe("OMP extension", () => {
       const { renderCall } = requireTool(tools, name);
       if (!renderCall) throw new Error(`${name} draws no call line`);
       const drawn = renderCall(args as never, { expanded: false, isPartial: false }, theme);
-      return (drawn as unknown as CapturedText).text;
+      return (drawn as unknown as { render: (width: number) => string[] }).render(200).join("\n");
     };
 
     expect(line("sessions_list", { sources: ["pi", "codex"] })).toBe(
-      "success:status.done accent(List Sessions): muted(pi, codex)",
+      "success(status.done) accent(List Sessions): muted(pi, codex)",
     );
     expect(line("sessions_read", { source: "pi", sessionId: "a\u001B[31m\nb" })).toBe(
-      "success:status.done accent(Read Session): muted(pi:a b)",
+      "success(status.done) accent(Read Session): muted(pi:a b)",
     );
   });
 

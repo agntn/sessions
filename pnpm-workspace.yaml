@@ -9,7 +9,7 @@ minimumReleaseAgeExclude:
 
 catalogs:
   deps:
-    "@agntn/tools": 0.4.1
+    "@agntn/tools": 0.4.2
   dev:
     "@agntn/ox": 0.1.0
     "@earendil-works/pi-coding-agent": 0.99.2

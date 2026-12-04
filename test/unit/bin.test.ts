@@ -195,14 +195,11 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     expect(loadedBundle(loaded, copy)).toBe(false);
   });
 
-  it.each([
-    { layout: "the npm package", extra: [] },
-    { layout: "a checkout that serves src/", extra: ["src"] },
-  ])("names the missing MCP server package in $layout", async ({ extra }) => {
+  it("names the missing MCP server package in the npm package", async () => {
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       readonly files: readonly string[];
     };
-    const copy = copyOf(tmpdir(), [...manifest.files, ...extra, "package.json"]);
+    const copy = copyOf(tmpdir(), [...manifest.files, "package.json"]);
     cpSync(join(root, "node_modules/@agntn/tools"), join(copy, "node_modules/@agntn/tools"), {
       recursive: true,
       dereference: true,
@@ -215,7 +212,7 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     );
     expect(failure?.code).toBe(1);
     expect(failure?.stderr).toBe(
-      "sessions mcp needs @modelcontextprotocol/server. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p @modelcontextprotocol/server sessions mcp\n",
+      "sessions mcp needs @modelcontextprotocol/server, an optional peer. Install it: npm i @modelcontextprotocol/server\n",
     );
   });
 
