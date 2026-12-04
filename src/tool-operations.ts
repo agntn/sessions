@@ -101,6 +101,8 @@ export interface ReadDetails {
   nextPosition?: ReadPosition;
   /** Set when the window is the session's tail. */
   fromEnd?: true;
+  /** Older tail messages left out to fit maxChars, as the read that gets them. */
+  dropped?: { offset: number; limit: number };
   /** With time bounds: messages the read skipped because their time is inferred from the session or file. */
   inferredExcluded?: number;
   /** With filters: matches in the whole session. */
@@ -935,6 +937,7 @@ function renderPage(
 interface TailPage extends RenderedMessageWindow {
   readonly position: ReadPosition;
   readonly returned: number;
+  readonly dropped?: { readonly offset: number; readonly limit: number };
 }
 
 /**
@@ -955,7 +958,26 @@ function tailFrom(window: RenderableWindow, start: number, input: Readonly<PageI
   const position = { message: kept.indices[0] ?? 0, block: 0, character: 0 };
   const notice = tailNotice(kept, input.filtered, window.indices.slice(0, start));
   const page = renderPage(kept, position, { ...input, header: { ...input.header, notice } });
-  return { ...page, position, returned: kept.messages.length };
+  const offset = window.indices[0];
+  const dropped = start && offset !== undefined ? { dropped: { offset, limit: start } } : {};
+  return { ...page, position, returned: kept.messages.length, ...dropped };
+}
+
+/**
+ * Renders a read from a position, as cut by maxChars.
+ *
+ * @param window - Messages to render.
+ * @param position - Where the output starts.
+ * @param input - Header, limit, budget and whether filters picked the messages.
+ * @returns {TailPage} The page and the messages it holds.
+ */
+function headPage(
+  window: RenderableWindow,
+  position: Readonly<ReadPosition>,
+  input: Readonly<PageInput>,
+): TailPage {
+  const page = renderPage(window, position, input);
+  return { ...page, position: { ...position }, returned: window.messages.length };
 }
 
 /**
@@ -1462,6 +1484,26 @@ function readHeader(input: Readonly<ReadHeaderInput>): string {
   return timeHeader + filterHeader + notice + skipped + referenceHeader;
 }
 
+/** Details a rendered page sets. */
+type PageDetails = Pick<
+  ReadDetails,
+  "returnedMessages" | "outputTruncated" | "nextPosition" | "dropped"
+>;
+
+/**
+ * The returned count, the cut and where to continue.
+ * @param page - The rendered page.
+ * @returns {PageDetails} Each field that applies.
+ */
+function pageDetails(page: Readonly<TailPage>): PageDetails {
+  return {
+    returnedMessages: page.returned,
+    outputTruncated: page.outputTruncated,
+    ...(page.nextPosition ? { nextPosition: page.nextPosition } : {}),
+    ...(page.dropped ? { dropped: page.dropped } : {}),
+  };
+}
+
 /** Details a filtered read adds. */
 type FilterDetails = Pick<ReadDetails, "matchedMessages" | "matchedBlocks" | "countOnly">;
 
@@ -1511,11 +1553,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
   const input = { header, limit, maxChars, filtered: !!range };
   const output = selected.details.fromEnd
     ? fitTail(renderable, input)
-    : {
-        ...renderPage(renderable, selected.position, input),
-        position: selected.position,
-        returned: window.messages.length,
-      };
+    : headPage(renderable, selected.position, input);
 
   return {
     content: [{ type: "text", text: output.text }],
@@ -1529,9 +1567,7 @@ export async function readSession(params: ReadParamsInput): Promise<ToolResult<R
       ...filterDetails(window.matches, params.countOnly),
       ...selected.details,
       totalMessages: window.total,
-      returnedMessages: output.returned,
-      outputTruncated: output.outputTruncated,
-      ...(output.nextPosition ? { nextPosition: output.nextPosition } : {}),
+      ...pageDetails(output),
     },
   };
 }

@@ -301,6 +301,7 @@ describe("session listing across harnesses", () => {
 
     const tail = await readSession({ source: "pi", sessionId: "long", fromEnd: true, limit: 2 });
     expect(tail.details).toMatchObject({ fromEnd: true, offset: 2, totalMessages: 4 });
+    expect(tail.details.dropped).toBeUndefined();
     expect(tail.content[0]?.text).toMatch(/^\[Last 2 messages of 4, from position 2\.\]\n/);
 
     const cut = await readSession({
@@ -310,7 +311,12 @@ describe("session listing across harnesses", () => {
       limit: 2,
       maxChars: 1000,
     });
-    expect(cut.details).toMatchObject({ offset: 3, returnedMessages: 1, outputTruncated: false });
+    expect(cut.details).toMatchObject({
+      offset: 3,
+      returnedMessages: 1,
+      dropped: { offset: 2, limit: 1 },
+      outputTruncated: false,
+    });
     expect(cut.details.nextPosition).toBeUndefined();
     const cutText = cut.content[0]?.text ?? "";
     expect(cutText).toMatch(
