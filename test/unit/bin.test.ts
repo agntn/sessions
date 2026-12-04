@@ -215,7 +215,7 @@ describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
     );
     expect(failure?.code).toBe(1);
     expect(failure?.stderr).toBe(
-      "sessions mcp needs @modelcontextprotocol/server. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p @modelcontextprotocol/server sessions mcp\n",
+      "sessions mcp needs @modelcontextprotocol/server, an optional peer. Install it: npm i @modelcontextprotocol/server\n",
     );
   });
 

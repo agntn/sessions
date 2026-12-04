@@ -3,7 +3,6 @@
 /** Sessions CLI: a command per tool and the MCP server, all from the same definitions. */
 
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { createMcpServer } from "./mcp.ts";
@@ -40,41 +39,40 @@ function servesSource(argv: readonly string[]): boolean {
   );
 }
 
-/** The optional peer behind `sessions mcp`. */
-const mcpServer = "@modelcontextprotocol/server";
+/**
+ * A checkout installed without devDependencies has no MCP server peer, and `runCli` names it.
+ *
+ * @param error - What importing the server threw.
+ * @returns {boolean} Whether the peer itself was missing.
+ */
+function lacksMcpServer(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "ERR_MODULE_NOT_FOUND" &&
+    error.message.includes("'@modelcontextprotocol/server'")
+  );
+}
 
 /**
- * Whether `sessions mcp` would start without its peer, looked up where `@agntn/tools` imports it.
+ * Serves `src/mcp.ts` over stdio, to 2025 and 2026 clients alike.
  *
- * @param argv - Arguments after the binary.
- * @returns {boolean} Whether the MCP server package is missing.
+ * @returns {Promise<boolean>} Whether it started, which it can't without the MCP peer.
  */
-function lacksMcpServer(argv: readonly string[]): boolean {
-  if (argv.length !== 1 || argv[0] !== "mcp") return false;
+async function serveSource(): Promise<boolean> {
   try {
-    createRequire(import.meta.resolve("@agntn/tools/mcp")).resolve(mcpServer);
-    return false;
-  } catch {
+    const module: unknown = await import(sourceMcp.href);
+    if (!isMcpModule(module)) throw new TypeError(`${sourceMcpPath} has no createMcpServer`);
+    const { serveStdio } = await import("@agntn/tools/stdio");
+    serveStdio(() => module.createMcpServer());
     return true;
+  } catch (error) {
+    if (lacksMcpServer(error)) return false;
+    throw error;
   }
 }
 
-/** Serves `src/mcp.ts` over stdio, to 2025 and 2026 clients alike. */
-async function serveSource(): Promise<void> {
-  const module: unknown = await import(sourceMcp.href);
-  if (!isMcpModule(module)) throw new TypeError(`${sourceMcpPath} has no createMcpServer`);
-  const { serveStdio } = await import("@agntn/tools/stdio");
-  serveStdio(() => module.createMcpServer());
-}
-
 const argv = process.argv.slice(2);
-if (lacksMcpServer(argv)) {
-  process.stderr.write(
-    `sessions mcp needs ${mcpServer}. Install it next to @agntn/sessions, or run: npx -y -p @agntn/sessions -p ${mcpServer} sessions mcp\n`,
-  );
-  process.exitCode = 1;
-} else if (servesSource(argv)) {
-  await serveSource();
-} else {
+if (!servesSource(argv) || !(await serveSource())) {
   await (await import("./cli-run.ts")).runSessionsCli(argv);
 }
