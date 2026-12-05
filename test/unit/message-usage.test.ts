@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import type { Message } from "../../src/core/types.ts";
+import type { Message, SourceRecord } from "../../src/core/types.ts";
 import { CodexSource } from "../../src/sources/codex.ts";
 import { createSource } from "../../src/sources/index.ts";
 
@@ -216,6 +216,44 @@ describe("message usage", () => {
 
     expect(first.messages.map((message) => message.usage)).toEqual([{ input: 6, output: 4 }]);
     expect(second.messages.map((message) => message.usage)).toEqual([{ input: 2, output: 1 }]);
+  });
+
+  it("hands a Codex record its reply only once the count landed, still before the reply", async () => {
+    transcript("2026/03/10/rollout-2026-03-10T10-00-00-fixture.jsonl", [
+      { type: "session_meta", payload: { id: "fixture", cwd: "/tmp" } },
+      codexReply("1", "answer"),
+      tokenCount(10, { input_tokens: 6, output_tokens: 4, total_tokens: 10 }),
+    ]);
+    const seen: Array<string | Message["usage"]> = [];
+    for await (const message of createSource("codex", { path: directory }).read({
+      onRecord: (record: SourceRecord) => {
+        if (record.message) seen.push(`record ${JSON.stringify(record.message.usage)}`);
+      },
+    })) {
+      seen.push(message.usage);
+    }
+
+    expect(seen).toEqual(['record {"input":6,"output":4}', { input: 6, output: 4 }]);
+  });
+
+  it("ignores negative counts instead of turning them into tokens", async () => {
+    mkdirSync(join(directory, "project", "chats"), { recursive: true });
+    writeFileSync(
+      join(directory, "project", "chats", "chat-001.json"),
+      JSON.stringify({
+        messages: [
+          {
+            id: "g1",
+            type: "gemini",
+            timestamp: "2026-03-10T10:00:01Z",
+            content: "hello",
+            tokens: { input: 100, output: 10, cached: -5, thoughts: -2, total: 110 },
+          },
+        ],
+      }),
+    );
+
+    expect(await read("gemini")).toEqual([["assistant", { input: 100, output: 10 }]]);
   });
 
   it("splits Gemini's prompt into cached and fresh tokens, adding up to its total", async () => {

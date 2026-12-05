@@ -30,10 +30,11 @@ import {
   parseJson,
   parseJsonRecord,
   scalarText,
+  tokenCount,
   usageOf,
 } from "./parsing.ts";
 import { type LineState, resumeItems, resumeLines } from "./resume.ts";
-import { ReplyHold } from "./usage.ts";
+import { RecordHold, ReplyHold } from "./usage.ts";
 
 interface SessionFile {
   readonly path: string;
@@ -366,10 +367,11 @@ function savedCopy(value: unknown): Copy | undefined {
  */
 function codexUsage(usage: unknown): Pick<Message, "usage"> {
   if (!isRecord(usage)) return {};
-  const { input_tokens: input, cached_input_tokens: read, cache_write_input_tokens: write } = usage;
-  const cached = (typeof read === "number" ? read : 0) + (typeof write === "number" ? write : 0);
+  const { cached_input_tokens: read, cache_write_input_tokens: write } = usage;
+  const input = tokenCount(usage.input_tokens);
+  const cached = (tokenCount(read) ?? 0) + (tokenCount(write) ?? 0);
   return usageOf("assistant", {
-    input: typeof input === "number" ? Math.max(0, input - cached) : undefined,
+    input: input === undefined ? undefined : Math.max(0, input - cached),
     output: usage.output_tokens,
     cacheRead: read,
     cacheWrite: write,
@@ -538,6 +540,11 @@ class JsonlNormalizer {
     this.lastCount = "event";
     this.total = total;
     if (!repeat) this.hold.count(codexUsage(info.last_token_usage).usage);
+  }
+
+  /** @returns {boolean} Whether a reply still waits for its count. */
+  holding(): boolean {
+    return this.hold.holding;
   }
 
   /**
@@ -839,20 +846,29 @@ export class CodexSource implements Source {
       userName: this.userName,
       state,
     });
+    const records = new RecordHold(onRecord);
     const take = (line: string): readonly Message[] => {
       const entry = parseJsonRecord(line);
       if (!entry) return [];
       const { message, out } = normalizer.normalize(entry);
-      onRecord?.({
+      records.push({
         source: this.name,
         sessionId,
         file: file.path,
         raw: entry,
         ...(message && { message }),
       });
+      /** A reply that just started waiting keeps its own record back with it. */
+      if (!normalizer.holding()) records.flush();
+      else if (out.length > 0) records.flush(1);
       return out;
     };
-    return { take, end: () => normalizer.end(), save: () => normalizer.save() };
+    const end = (): readonly Message[] => {
+      const out = normalizer.end();
+      records.flush();
+      return out;
+    };
+    return { take, end, save: () => normalizer.save() };
   }
 
   private async *readJsonlSession(

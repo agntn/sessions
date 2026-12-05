@@ -15,7 +15,7 @@ import type {
   SourceReadOptions,
   SourceSummaryWindow,
 } from "../core/types.ts";
-import { isRecord, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
+import { isRecord, modelOf, parseJsonRecord, scalarText, tokenCount, usageOf } from "./parsing.ts";
 
 // Large window keeps keyset pagination bounded without truncating native payloads.
 const WINDOW = 5000;
@@ -73,12 +73,12 @@ function firstParts(): FirstParts {
 function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
   const counts = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
   if (!counts) return {};
-  const { input, output, reasoning } = counts;
+  const { input, reasoning } = counts;
   const cache = isRecord(counts.cache) ? counts.cache : {};
-  const thinking = typeof reasoning === "number" ? reasoning : 0;
+  const output = tokenCount(counts.output);
   return usageOf("assistant", {
     input,
-    output: typeof output === "number" ? output + thinking : undefined,
+    output: output === undefined ? undefined : output + (tokenCount(reasoning) ?? 0),
     cacheRead: cache.read,
     cacheWrite: cache.write,
     reasoning,

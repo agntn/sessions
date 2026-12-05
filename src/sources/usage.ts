@@ -1,4 +1,4 @@
-import type { Message, Usage, UsageCache } from "../core/types.ts";
+import type { Message, SourceRecord, Usage, UsageCache } from "../core/types.ts";
 import { type FlatCounts, usageFrom } from "./parsing.ts";
 
 /** A count the hold only reads, nested `cache` included. */
@@ -74,6 +74,11 @@ export class ReplyHold<T extends Held> {
     });
   }
 
+  /** @returns {boolean} Whether a reply still waits for its count. */
+  get holding(): boolean {
+    return this.#held.length > 0;
+  }
+
   /**
    * Lets everything out, for the end of a read.
    * @returns {T[]} What it held, in order.
@@ -83,5 +88,36 @@ export class ReplyHold<T extends Held> {
     this.#held = [];
     this.#reply = undefined;
     return out;
+  }
+}
+
+/**
+ * Holds `onRecord` records back with their messages, so the hook sees a reply's usage too.
+ * Records still come out in native order, each before the message it made.
+ */
+export class RecordHold {
+  #records: SourceRecord[] = [];
+  readonly #onRecord: ((record: SourceRecord) => void) | undefined;
+
+  /** @param onRecord - The caller's hook, if any. */
+  constructor(onRecord: ((record: SourceRecord) => void) | undefined) {
+    this.#onRecord = onRecord;
+  }
+
+  /**
+   * Queues one record.
+   * @param record - The next native record.
+   */
+  push(record: SourceRecord): void {
+    if (this.#onRecord) this.#records.push(record);
+  }
+
+  /**
+   * Hands queued records to the hook.
+   * @param keep - How many of the newest to keep back, for a reply that just started waiting.
+   */
+  flush(keep = 0): void {
+    const out = this.#records.splice(0, this.#records.length - keep);
+    for (const record of out) this.#onRecord?.(record);
   }
 }

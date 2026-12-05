@@ -71,7 +71,7 @@ export interface UsageCounts {
  * @param value - Untrusted native value.
  * @returns {number | undefined} A non-negative safe integer, or nothing.
  */
-function tokenCount(value: unknown): number | undefined {
+export function tokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 

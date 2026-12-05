@@ -15,7 +15,14 @@ import type {
   SourceResumeOptions,
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
-import { isRecord, parseJson, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
+import {
+  isRecord,
+  parseJson,
+  parseJsonRecord,
+  scalarText,
+  tokenCount,
+  usageOf,
+} from "./parsing.ts";
 import { resumeItems } from "./resume.ts";
 
 interface ChatFile {
@@ -457,11 +464,12 @@ interface ChatRead {
  */
 function geminiUsage(role: Message["role"], tokens: unknown): Pick<Message, "usage"> {
   if (!isRecord(tokens)) return {};
-  const { input, output, cached, thoughts } = tokens;
-  const count = (value: unknown): number => (typeof value === "number" ? value : 0);
+  const { cached, thoughts } = tokens;
+  const input = tokenCount(tokens.input);
+  const output = tokenCount(tokens.output);
   return usageOf(role, {
-    input: typeof input === "number" ? Math.max(0, input - count(cached)) : undefined,
-    output: typeof output === "number" ? output + count(thoughts) : undefined,
+    input: input === undefined ? undefined : Math.max(0, input - (tokenCount(cached) ?? 0)),
+    output: output === undefined ? undefined : output + (tokenCount(thoughts) ?? 0),
     cacheRead: cached,
     reasoning: thoughts,
   });
