@@ -36,6 +36,22 @@ export interface Model {
   provider?: string;
 }
 
+/**
+ * Tokens one model request spent, split so the fields add up to everything it processed.
+ * Summed over a session they come to the harness's own total, less whatever replies
+ * with nothing to show spent.
+ */
+export interface Usage {
+  /** Prompt tokens that neither came from a cache nor went into one. */
+  input: number;
+  /** Reply tokens, reasoning included. */
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  /** The part of `output` spent reasoning, where the harness counts it apart. */
+  reasoning?: number;
+}
+
 /** A normalized message read from a native harness session. */
 export interface Message {
   source: string;
@@ -57,6 +73,8 @@ export interface Message {
   owner?: Participant;
   /** Absent when the harness recorded none. Never guessed. */
   model?: Model;
+  /** What the request behind this reply cost, counted once per request. Absent like `model`. */
+  usage?: Usage;
 }
 
 /** Optional native filter for adapters that can avoid scanning unrelated sessions. */

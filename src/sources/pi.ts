@@ -16,7 +16,7 @@ import type {
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles, fileName } from "./files.ts";
-import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 type RecordHook = SourceReadOptions["onRecord"];
@@ -102,6 +102,19 @@ function toolResultBlocks(message: Readonly<Record<string, unknown>>): Block[] {
       ...(isError === undefined ? {} : { isError }),
     },
   ];
+}
+
+/**
+ * A reply's `usage` as pi-ai writes it, already split and with reasoning inside `output`.
+ * OpenClaw records the same shape.
+ * @param role - Normalized role of the message.
+ * @param usage - Native `message.usage`.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+export function piUsage(role: Message["role"], usage: unknown): Pick<Message, "usage"> {
+  if (!isRecord(usage)) return {};
+  const { input, output, cacheRead, cacheWrite, reasoning } = usage;
+  return usageOf(role, { input, output, cacheRead, cacheWrite, reasoning });
 }
 
 /** Turns that ended the way the model meant to, so they need no stop block. */
@@ -362,6 +375,7 @@ export class PiSource implements Source {
       channel: { platform: "cli", name: this.name },
       author: role === "user" ? this.user : { platform: "cli", name: this.name, isBot: true },
       ...modelOf(role, { id: native.model, provider: native.provider }),
+      ...piUsage(role, native.usage),
       ...(transcript.cwd ? { context: { cwd: transcript.cwd } } : {}),
     };
   }
@@ -383,9 +397,9 @@ export class PiSource implements Source {
       ? { sessionId, cwd: savedText(state, "cwd") }
       : undefined;
     let peeked: string | undefined;
-    const take = (line: string): Message | undefined => {
+    const take = (line: string): Message[] => {
       const entry = parseJsonRecord(line);
-      if (!entry) return undefined;
+      if (!entry) return [];
       header = entryHeader(entry, header, file.path);
       const message = header && this.nativeMessage(entry, { ...header, mtime: file.mtime });
       onRecord?.({
@@ -395,7 +409,7 @@ export class PiSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
-      return message;
+      return message ? [message] : [];
     };
     return { take, save: () => ({ ...header }), header: () => header };
   }
@@ -414,10 +428,10 @@ export class PiSource implements Source {
      */
     const lines = this.lines(file, { onRecord: sessionRecords(onRecord, wanted) });
     for await (const line of jsonlLines(file.path, wanted === undefined ? undefined : PEEK_BYTES)) {
-      const message = lines.take(line);
+      const messages = lines.take(line);
       const header = lines.header();
       if (header && foreignSession(header.sessionId, wanted)) return;
-      if (message) yield message;
+      yield* messages;
     }
   }
 

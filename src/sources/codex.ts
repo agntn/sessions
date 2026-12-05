@@ -30,8 +30,10 @@ import {
   parseJson,
   parseJsonRecord,
   scalarText,
+  usageOf,
 } from "./parsing.ts";
 import { type LineState, resumeItems, resumeLines } from "./resume.ts";
+import { ReplyHold } from "./usage.ts";
 
 interface SessionFile {
   readonly path: string;
@@ -356,6 +358,33 @@ function savedCopy(value: unknown): Copy | undefined {
   return typeof since === "number" ? { since } : undefined;
 }
 
+/**
+ * A request's `TokenUsage`. Codex counts cache reads and writes inside `input_tokens`,
+ * so they come out of `input` here.
+ * @param usage - Native `TokenUsage`.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+function codexUsage(usage: unknown): Pick<Message, "usage"> {
+  if (!isRecord(usage)) return {};
+  const { input_tokens: input, cached_input_tokens: read, cache_write_input_tokens: write } = usage;
+  const cached = (typeof read === "number" ? read : 0) + (typeof write === "number" ? write : 0);
+  return usageOf("assistant", {
+    input: typeof input === "number" ? Math.max(0, input - cached) : undefined,
+    output: usage.output_tokens,
+    cacheRead: read,
+    cacheWrite: write,
+    reasoning: usage.reasoning_output_tokens,
+  });
+}
+
+/** What one rollout record gives: the message it makes, and the ones it lets out. */
+interface Normalized {
+  readonly message?: Message;
+  readonly out: readonly Message[];
+}
+
+const NOTHING: Normalized = { out: [] };
+
 /** The rollout a {@link JsonlNormalizer} reads, and where an earlier read left it. */
 interface NormalizerRollout {
   readonly sessionId: string;
@@ -435,6 +464,12 @@ class JsonlNormalizer {
   private copy: Copy | undefined;
   /** Whatever the latest `turn_context` said. */
   private model: Pick<Message, "model"> = {};
+  /** Replies wait here for the count Codex writes after them. */
+  private hold = new ReplyHold<Message>();
+  /** Which record counted last: newer Codex writes a request twice, a `token_count` second. */
+  private lastCount: string | undefined;
+  /** The running total the last `token_count` showed; one that didn't move repeats it. */
+  private total: number | undefined;
   private mirrors: MirrorTracker;
   private source: string;
   private sessionId: string;
@@ -453,6 +488,8 @@ class JsonlNormalizer {
     // Only a `session_meta` sets `cwd`, so a position saved before `opened` existed is past it.
     this.opened = saved.opened === true || this.cwd !== undefined;
     this.copy = savedCopy(saved.copy);
+    this.lastCount = scalarText(saved.lastCount);
+    this.total = typeof saved.total === "number" ? saved.total : undefined;
   }
 
   /** @returns {Record<string, unknown>} Plain JSON a later read resumes from. */
@@ -463,7 +500,53 @@ class JsonlNormalizer {
       mirrors: this.mirrors.save(),
       ...(this.opened ? { opened: true } : {}),
       ...(this.copy ? { copy: this.copy } : {}),
+      ...(this.lastCount ? { lastCount: this.lastCount } : {}),
+      ...(this.total === undefined ? {} : { total: this.total }),
     };
+  }
+
+  /**
+   * Puts a request's count on the reply it belongs to.
+   * @param entry - Native record.
+   * @param payload - Its payload.
+   * @returns {boolean} Whether the record was a count.
+   */
+  private counted(
+    entry: Readonly<Record<string, unknown>>,
+    payload: Readonly<Record<string, unknown>>,
+  ): boolean {
+    if (entry.type === "token_usage_record") {
+      this.lastCount = "record";
+      this.hold.count(codexUsage(payload.usage).usage);
+      return true;
+    }
+    if (entry.type !== "event_msg" || payload.type !== "token_count") return false;
+    if (isRecord(payload.info)) this.event(payload.info);
+    return true;
+  }
+
+  /**
+   * Counts a `token_count` event unless it only repeats the last count.
+   * @param info - Its `info`.
+   */
+  private event(info: Readonly<Record<string, unknown>>): void {
+    const running = isRecord(info.total_token_usage)
+      ? info.total_token_usage.total_tokens
+      : undefined;
+    const total = typeof running === "number" ? running : undefined;
+    const repeat = this.lastCount === "record" || (total !== undefined && total === this.total);
+    this.lastCount = "event";
+    this.total = total;
+    if (!repeat) this.hold.count(codexUsage(info.last_token_usage).usage);
+  }
+
+  /**
+   * A resume that stops between a reply and its count hands the reply out bare,
+   * and the count has nowhere to land on the next one.
+   * @returns {Message[]} The replies still waiting, once the rollout runs out.
+   */
+  end(): Message[] {
+    return this.hold.release();
   }
 
   private eventMessage(
@@ -539,13 +622,27 @@ class JsonlNormalizer {
     return true;
   }
 
-  normalize(entry: Readonly<Record<string, unknown>>): Message | undefined {
+  normalize(entry: Readonly<Record<string, unknown>>): Normalized {
     if (this.copy && endsCopy(entry, this.copy)) this.copy = undefined;
-    if (this.copy || !isRecord(entry.payload)) return undefined;
-    if (this.header(entry, entry.payload)) return undefined;
-    if (entry.type === "event_msg") return this.eventMessage(entry, entry.payload);
-    if (entry.type === "response_item") return this.responseMessage(entry, entry.payload);
-    return undefined;
+    if (this.copy || !isRecord(entry.payload)) return NOTHING;
+    const { payload } = entry;
+    if (this.header(entry, payload) || this.counted(entry, payload)) return NOTHING;
+    const message = this.message(entry, payload);
+    return message ? { message, out: this.hold.take(message) } : NOTHING;
+  }
+
+  /**
+   * The message a record makes, if it makes one.
+   * @param entry - Native record.
+   * @param payload - Its payload.
+   * @returns {Message | undefined} The message.
+   */
+  private message(
+    entry: Readonly<Record<string, unknown>>,
+    payload: Readonly<Record<string, unknown>>,
+  ): Message | undefined {
+    if (entry.type === "event_msg") return this.eventMessage(entry, payload);
+    return entry.type === "response_item" ? this.responseMessage(entry, payload) : undefined;
   }
 }
 
@@ -729,12 +826,12 @@ export class CodexSource implements Source {
    * @param options - Record hook and the state an earlier read ended on.
    * @param options.onRecord - Gets every native record.
    * @param options.state - Saved normalizer state.
-   * @returns {LineState} The parser.
+   * @returns {Required<LineState>} The parser.
    */
   private lines(
     file: Readonly<SessionFile>,
     { onRecord, state }: { readonly onRecord?: RecordHook; readonly state?: unknown },
-  ): LineState {
+  ): Required<LineState> {
     const sessionId = sessionIdFromPath(file.path);
     const normalizer = new JsonlNormalizer(this.name, {
       sessionId,
@@ -742,10 +839,10 @@ export class CodexSource implements Source {
       userName: this.userName,
       state,
     });
-    const take = (line: string): Message | undefined => {
+    const take = (line: string): readonly Message[] => {
       const entry = parseJsonRecord(line);
-      if (!entry) return undefined;
-      const message = normalizer.normalize(entry);
+      if (!entry) return [];
+      const { message, out } = normalizer.normalize(entry);
       onRecord?.({
         source: this.name,
         sessionId,
@@ -753,9 +850,9 @@ export class CodexSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
-      return message;
+      return out;
     };
-    return { take, save: () => normalizer.save() };
+    return { take, end: () => normalizer.end(), save: () => normalizer.save() };
   }
 
   private async *readJsonlSession(
@@ -763,10 +860,8 @@ export class CodexSource implements Source {
     onRecord?: RecordHook,
   ): AsyncGenerator<Message> {
     const lines = this.lines(file, { onRecord });
-    for await (const line of jsonlLines(file.path)) {
-      const message = lines.take(line);
-      if (message) yield message;
-    }
+    for await (const line of jsonlLines(file.path)) yield* lines.take(line);
+    yield* lines.end();
   }
 
   /**

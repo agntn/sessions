@@ -15,7 +15,7 @@ import type {
   SourceReadOptions,
   SourceSummaryWindow,
 } from "../core/types.ts";
-import { isRecord, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { isRecord, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
 
 // Large window keeps keyset pagination bounded without truncating native payloads.
 const WINDOW = 5000;
@@ -38,6 +38,51 @@ interface PartRow {
   readonly cwd?: unknown;
   readonly model?: unknown;
   readonly provider?: unknown;
+  /** The OpenCode message the part belongs to. */
+  readonly mid: string;
+  /** That message's `tokens`, as JSON text. */
+  readonly tokens?: unknown;
+}
+
+/** Hands an OpenCode message's tokens to the first of its parts that makes a message. */
+interface FirstParts {
+  readonly claim: (sessionId: string, messageId: string) => boolean;
+}
+
+/**
+ * Parts of one message sit together within a session, so the last message seen per session
+ * is enough to spot the next one's first part.
+ * @returns {FirstParts} A fresh tracker for one read.
+ */
+function firstParts(): FirstParts {
+  const last = new Map<string, string>();
+  return {
+    claim: (sessionId, messageId) => {
+      if (last.get(sessionId) === messageId) return false;
+      last.set(sessionId, messageId);
+      return true;
+    },
+  };
+}
+
+/**
+ * A reply's `tokens`. OpenCode keeps the cache out of `input` and reasoning out of `output`.
+ * @param tokens - Native `message.tokens`, as JSON text.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
+  const counts = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
+  if (!counts) return {};
+  const { input, output, reasoning } = counts;
+  const cache = isRecord(counts.cache) ? counts.cache : {};
+  const thinking = typeof reasoning === "number" ? reasoning : 0;
+  return usageOf("assistant", {
+    input,
+    output: typeof output === "number" ? output + thinking : undefined,
+    cacheRead: cache.read,
+    cacheWrite: cache.write,
+    reasoning,
+  });
 }
 
 /** Which sessions an `activeSince` read keeps. */
@@ -341,14 +386,24 @@ export class OpenCodeSource implements Source {
   /**
    * Messages of one page from the kept sessions.
    * @param rows - One page of part rows.
-   * @param reached - Sessions to keep.
+   * @param read - What the whole read carries from page to page.
+   * @param read.reached - Sessions to keep.
+   * @param read.first - Where each message's tokens go.
    * @yields {Message} Each kept message.
    */
-  private *messagesOf(rows: readonly PartRow[], reached: Readonly<Reach>): Generator<Message> {
+  private *messagesOf(
+    rows: readonly PartRow[],
+    read: { readonly reached: Readonly<Reach>; readonly first: FirstParts },
+  ): Generator<Message> {
+    const { reached, first } = read;
     for (const row of rows) {
       if (!reached.keeps(row.sid)) continue;
       const message = this.messageFromRow(row);
-      if (message) yield message;
+      if (!message) continue;
+      if (message.role === "assistant" && first.claim(row.sid, row.mid)) {
+        Object.assign(message, openCodeUsage(row.tokens));
+      }
+      yield message;
     }
   }
 
@@ -499,6 +554,7 @@ export class OpenCodeSource implements Source {
       const reached = reach(db, options?.activeSince);
       if (reached.empty) return;
       let boundary: Boundary | undefined;
+      const first = firstParts();
       while (true) {
         const { whereSql, args } = partPage(options?.sessionId, reached.json, boundary);
         const rows = db
@@ -509,6 +565,8 @@ export class OpenCodeSource implements Source {
       json_extract(m.data, '$.role') as role,
       json_extract(m.data, '$.modelID') as model,
       json_extract(m.data, '$.providerID') as provider,
+      json_extract(m.data, '$.tokens') as tokens,
+      p.message_id as mid,
       p.time_created as tc,
       p.session_id as sid,
       p.rowid as rid,
@@ -528,7 +586,7 @@ export class OpenCodeSource implements Source {
         if (!last) break;
         boundary = { timestamp: last.tc, rowId: last.rid };
 
-        yield* this.messagesOf(rows, reached);
+        yield* this.messagesOf(rows, { reached, first });
       }
     } finally {
       db.close();

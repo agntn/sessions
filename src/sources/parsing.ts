@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { pipeline, type Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { createZstdDecompress } from "node:zlib";
-import type { Message } from "../core/types.ts";
+import type { Message, Usage } from "../core/types.ts";
 
 /**
  * Parses untrusted JSON without leaking `any` into adapter code.
@@ -55,6 +55,47 @@ export function modelOf(
   return {
     model: typeof provider === "string" && provider.trim() ? { id, provider } : { id },
   };
+}
+
+/** Native token counts, already split the way {@link Usage} splits them. */
+export interface UsageCounts {
+  readonly input: unknown;
+  readonly output: unknown;
+  readonly cacheRead?: unknown;
+  readonly cacheWrite?: unknown;
+  readonly reasoning?: unknown;
+}
+
+/**
+ * A count a harness wrote, if it is one.
+ * @param value - Untrusted native value.
+ * @returns {number | undefined} A non-negative safe integer, or nothing.
+ */
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * A reply's usage. A request that counted nothing, say an aborted one, gets none.
+ *
+ * @param role - Normalized role of the message.
+ * @param counts - Native counts.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+export function usageOf(
+  role: Message["role"],
+  counts: Readonly<UsageCounts>,
+): Pick<Message, "usage"> {
+  const input = tokenCount(counts.input);
+  const output = tokenCount(counts.output);
+  if (role !== "assistant" || input === undefined || output === undefined) return {};
+  const usage: Usage = { input, output };
+  for (const key of ["cacheRead", "cacheWrite", "reasoning"] as const) {
+    const count = tokenCount(counts[key]);
+    if (count) usage[key] = count;
+  }
+  const spent = input + output + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return spent > 0 ? { usage } : {};
 }
 
 /**
