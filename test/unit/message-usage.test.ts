@@ -218,7 +218,7 @@ describe("message usage", () => {
     expect(second.messages.map((message) => message.usage)).toEqual([{ input: 2, output: 1 }]);
   });
 
-  it("splits Gemini's prompt into cached and fresh tokens", async () => {
+  it("splits Gemini's prompt into cached and fresh tokens, adding up to its total", async () => {
     mkdirSync(join(directory, "project", "chats"), { recursive: true });
     writeFileSync(
       join(directory, "project", "chats", "chat-001.json"),
@@ -238,7 +238,7 @@ describe("message usage", () => {
 
     expect(await read("gemini")).toEqual([
       ["user", undefined],
-      ["assistant", { input: 63, output: 15, cache: { read: 40 }, reasoning: 5 }],
+      ["assistant", { input: 60, output: 15, cache: { read: 40 }, reasoning: 5 }],
     ]);
   });
 

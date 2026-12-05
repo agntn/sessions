@@ -449,17 +449,18 @@ interface ChatRead {
 
 /**
  * A reply's `tokens`, straight from Gemini's usage metadata. The prompt count holds the
- * cached part, and thoughts and tool prompts sit next to the other counts.
+ * cached part and thoughts sit next to the output. Gemini's own `total` leaves `tool` out,
+ * and so does this.
  * @param role - Normalized role of the message.
  * @param tokens - Native `tokens`.
  * @returns {Pick<Message, "usage">} `usage`, or nothing.
  */
 function geminiUsage(role: Message["role"], tokens: unknown): Pick<Message, "usage"> {
   if (!isRecord(tokens)) return {};
-  const { input, output, cached, thoughts, tool } = tokens;
+  const { input, output, cached, thoughts } = tokens;
   const count = (value: unknown): number => (typeof value === "number" ? value : 0);
   return usageOf(role, {
-    input: typeof input === "number" ? Math.max(0, input - count(cached)) + count(tool) : undefined,
+    input: typeof input === "number" ? Math.max(0, input - count(cached)) : undefined,
     output: typeof output === "number" ? output + count(thoughts) : undefined,
     cacheRead: cached,
     reasoning: thoughts,
