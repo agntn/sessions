@@ -132,6 +132,8 @@ async function rawToolsList(
     cwd: root,
     env: { ...inherited, ...environment },
     stdio: ["pipe", "pipe", "ignore"],
+    /** Below Vitest's 5 s, so a silent server can't outlive the test. */
+    timeout: 4_000,
   });
   try {
     for (const message of antigravityOpening) child.stdin.write(`${JSON.stringify(message)}\n`);
@@ -139,7 +141,7 @@ async function rawToolsList(
       const answer = JSON.parse(line) as { id?: unknown; result?: Record<string, unknown> };
       if (answer.id === 2 && answer.result !== undefined) return answer.result;
     }
-    throw new Error("mcp closed before answering tools/list");
+    throw new Error("mcp ended or ran past 4 s before answering tools/list");
   } finally {
     child.kill();
   }
