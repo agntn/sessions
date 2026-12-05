@@ -177,7 +177,7 @@ describe("message usage", () => {
     ]);
   });
 
-  it("lands a Codex count with no reply of its own on the reply before it", async () => {
+  it("lands a Codex count with no reply of its own on the reply before it, within the turn", async () => {
     transcript("2026/03/10/rollout-2026-03-10T10-00-00-fixture.jsonl", [
       { type: "session_meta", payload: { id: "fixture", cwd: "/tmp" } },
       codexReply("1", "answer"),
@@ -192,7 +192,7 @@ describe("message usage", () => {
     ]);
 
     expect(await read("codex")).toEqual([
-      ["assistant", { input: 13, output: 7 }],
+      ["assistant", { input: 8, output: 5 }],
       ["user", undefined],
     ]);
   });

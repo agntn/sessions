@@ -37,7 +37,8 @@ function added(left: CountView, right: CountView): Usage | undefined {
 /**
  * Keeps the latest reply back until the next one, for a harness that writes a request's
  * count after the reply. A request that left no message of its own, like Codex's empty
- * last word, lands on the reply before it. Messages come out in the order they went in.
+ * last word, lands on the reply before it, but never across a user turn.
+ * Messages come out in the order they went in.
  */
 export class ReplyHold<T extends Held> {
   #held: T[] = [];
@@ -49,6 +50,7 @@ export class ReplyHold<T extends Held> {
    * @returns {T[]} What it lets out: everything held when a new reply starts.
    */
   take(message: T): T[] {
+    if (message.role === "user") return [...this.release(), message];
     if (message.role !== "assistant") {
       if (!this.#reply) return [message];
       this.#held.push(message);
