@@ -361,8 +361,12 @@ describe("Hermes source", () => {
 
     const reached = await read({ activeSince: (T0 + 60) * 1000 });
     const nothing = await read({ activeSince: (T0 + 7200) * 1000 });
-    const listing = await listSourceSessions(new HermesSource(dbPath), 0, 10, {
-      since: (T0 + 60) * 1000,
+    const listing = await listSourceSessions(new HermesSource(dbPath), {
+      offset: 0,
+      limit: 10,
+      range: {
+        since: (T0 + 60) * 1000,
+      },
     });
 
     expect(reached.map((message) => message.blocks[0]?.text)).toEqual(["older half", "fresh half"]);
@@ -381,7 +385,7 @@ describe("Hermes source", () => {
       })),
     );
 
-    const window = await readSourceSession(new HermesSource(dbPath), "s1", 1, 1);
+    const window = await readSourceSession(new HermesSource(dbPath), "s1", { offset: 1, limit: 1 });
 
     expect(window).toMatchObject({ total: 3, indices: [1], nextMessage: 2 });
     expect(window.messages[0]?.blocks[0]?.text).toBe("b");

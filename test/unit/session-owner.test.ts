@@ -55,7 +55,7 @@ function twins(): void {
 describe("session owners", () => {
   it("tell identical OpenBot threads apart by the agent that owns them", async () => {
     twins();
-    const page = await listSourceSessions(new OpenBotSource(dbPath), 0, 10);
+    const page = await listSourceSessions(new OpenBotSource(dbPath), { offset: 0, limit: 10 });
 
     expect(page.sessions.map(({ id, owner, title }) => [id, owner?.platformId, title])).toEqual([
       ["c-team", undefined, undefined],
@@ -92,13 +92,25 @@ describe("session owners", () => {
     twins();
     const source = new OpenBotSource(dbPath);
 
-    const first = await listSourceSessions(source, 0, 1, { owner: "agent-nova" });
+    const first = await listSourceSessions(source, {
+      offset: 0,
+      limit: 1,
+      range: { owner: "agent-nova" },
+    });
     expect(first.total).toBe(2);
     expect(first.sessions.map(({ id }) => id)).toEqual(["t-nova-audit"]);
-    const second = await listSourceSessions(source, 1, 1, { owner: "agent-nova" });
+    const second = await listSourceSessions(source, {
+      offset: 1,
+      limit: 1,
+      range: { owner: "agent-nova" },
+    });
     expect(second.sessions.map(({ id }) => id)).toEqual(["t-nova"]);
-    expect((await listSourceSessions(source, 0, 10, { owner: "Nova" })).total).toBe(0);
-    await expect(listSourceSessions(source, 0, 1, { owner: " " })).rejects.toThrow(RangeError);
+    expect(
+      (await listSourceSessions(source, { offset: 0, limit: 10, range: { owner: "Nova" } })).total,
+    ).toBe(0);
+    await expect(
+      listSourceSessions(source, { offset: 0, limit: 1, range: { owner: " " } }),
+    ).rejects.toThrow(RangeError);
   });
 
   it("matches nothing in a source that records no owner", async () => {
@@ -113,8 +125,10 @@ describe("session owners", () => {
     db.close();
     const source = new OpenCodeSource(path);
 
-    expect((await listSourceSessions(source, 0, 10)).total).toBe(1);
-    expect(await listSourceSessions(source, 0, 10, { owner: "agent-nova" })).toEqual({
+    expect((await listSourceSessions(source, { offset: 0, limit: 10 })).total).toBe(1);
+    expect(
+      await listSourceSessions(source, { offset: 0, limit: 10, range: { owner: "agent-nova" } }),
+    ).toEqual({
       total: 0,
       sessions: [],
     });

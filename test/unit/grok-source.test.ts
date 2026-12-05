@@ -12,14 +12,15 @@ afterEach(() => {
   directory = undefined;
 });
 
-function writeSession(
-  root: string,
-  project: string,
-  id: string,
-  lines: readonly unknown[],
-  summary?: unknown,
-): string {
-  const sessionDir = join(root, project, id);
+/* Where a fixture session lives: `<root>/<project>/<id>`. */
+interface SessionDir {
+  readonly root: string;
+  readonly project: string;
+  readonly id: string;
+}
+
+function writeSession(at: SessionDir, lines: readonly unknown[], summary?: unknown): string {
+  const sessionDir = join(at.root, at.project, at.id);
   mkdirSync(sessionDir, { recursive: true });
   const chat = join(sessionDir, "chat_history.jsonl");
   writeFileSync(chat, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
@@ -36,7 +37,8 @@ interface Update {
   readonly agentMs?: false | string;
 }
 
-function writeUpdates(root: string, project: string, id: string, updates: readonly Update[]) {
+function writeUpdates(at: SessionDir, updates: readonly Update[]) {
+  const { root, project, id } = at;
   const lines = updates.map(({ at, update, agentMs }) => {
     const ms = Date.parse(at);
     const line = JSON.stringify({
@@ -91,9 +93,7 @@ describe("GrokSource", () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     const action = { type: "search", query: "pi" };
     const chat = writeSession(
-      directory,
-      "project",
-      "session-1",
+      { root: directory, project: "project", id: "session-1" },
       [
         { type: "system", content: "secret system" },
         { type: "user", content: [{ type: "text", text: "<user_info> OS Version" }] },
@@ -222,13 +222,17 @@ describe("GrokSource", () => {
     expect(messages[1]).toMatchObject({ timestamp: Date.parse("2026-09-01T00:00:00.000Z") });
     expect(messages[7]).toMatchObject({ timestamp: Date.parse("2026-09-02T00:00:00.000Z") });
 
-    const page = await listSourceSessions(source, 0, 10);
+    const page = await listSourceSessions(source, { offset: 0, limit: 10 });
     expect(page.sessions).toEqual([
       expect.objectContaining({ id: "session-1", snippet: "fix the build", messageCount: 8 }),
     ]);
-    const filtered = await readSourceSession(source, "session-1", 0, 20, {
-      since: Date.parse("2026-09-01T00:00:00.000Z"),
-      until: Date.parse("2026-09-02T00:00:00.000Z"),
+    const filtered = await readSourceSession(source, "session-1", {
+      offset: 0,
+      limit: 20,
+      range: {
+        since: Date.parse("2026-09-01T00:00:00.000Z"),
+        until: Date.parse("2026-09-02T00:00:00.000Z"),
+      },
     });
     expect(filtered.total).toBe(8);
     expect(filtered.messages).toEqual([]);
@@ -237,9 +241,7 @@ describe("GrokSource", () => {
   it("dates messages from updates.jsonl so a time window finds them", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "dated",
+      { root: directory, project: "project", id: "dated" },
       [
         { type: "user", content: [{ type: "text", text: "<user_info> OS Version" }] },
         {
@@ -266,7 +268,7 @@ describe("GrokSource", () => {
         last_active_at: "2026-09-30T08:10:00.000Z",
       },
     );
-    writeUpdates(directory, "project", "dated", [
+    writeUpdates({ root: directory, project: "project", id: "dated" }, [
       { at: "2026-09-30T08:01:00.000Z", update: chunk("user_message_chunk", "fix the build") },
       { at: "2026-09-30T08:01:02.000Z", update: chunk("agent_thought_chunk", "check the script") },
       { at: "2026-09-30T08:01:03.000Z", update: chunk("agent_message_chunk", "Reading") },
@@ -303,9 +305,13 @@ describe("GrokSource", () => {
       ["2026-09-30T08:01:20.000Z", "message"],
       ["2026-09-30T08:01:30.000Z", "message"],
     ]);
-    const window = await readSourceSession(new GrokSource(directory), "dated", 0, 20, {
-      since: Date.parse("2026-09-30T08:01:00.000Z"),
-      until: Date.parse("2026-09-30T08:02:00.000Z"),
+    const window = await readSourceSession(new GrokSource(directory), "dated", {
+      offset: 0,
+      limit: 20,
+      range: {
+        since: Date.parse("2026-09-30T08:01:00.000Z"),
+        until: Date.parse("2026-09-30T08:02:00.000Z"),
+      },
     });
     expect(window.indices).toEqual([1, 2, 3, 4, 6, 7]);
     expect(window.inferredExcluded).toBe(2);
@@ -319,9 +325,7 @@ describe("GrokSource", () => {
   it("matches only the chunk that opens a run and falls back to the write second", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "runs",
+      { root: directory, project: "project", id: "runs" },
       [
         { type: "assistant", content: "one two" },
         { type: "assistant", content: " two" },
@@ -330,7 +334,7 @@ describe("GrokSource", () => {
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "runs", [
+    writeUpdates({ root: directory, project: "project", id: "runs" }, [
       { at: "2026-09-30T08:05:00.000Z", update: chunk("agent_message_chunk", "one") },
       { at: "2026-09-30T08:05:01.000Z", update: chunk("agent_message_chunk", " two") },
       { at: "2026-09-30T08:06:00.000Z", update: { sessionUpdate: "turn_completed" } },
@@ -363,9 +367,13 @@ describe("GrokSource", () => {
 
   it("reads a session as before when updates.jsonl can't be opened", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
-    writeSession(directory, "project", "locked", [{ type: "assistant", content: "hi" }], {
-      created_at: "2026-09-30T08:00:00.000Z",
-    });
+    writeSession(
+      { root: directory, project: "project", id: "locked" },
+      [{ type: "assistant", content: "hi" }],
+      {
+        created_at: "2026-09-30T08:00:00.000Z",
+      },
+    );
     mkdirSync(join(directory, "project", "locked", "updates.jsonl"));
 
     const messages = await collect(new GrokSource(directory));
@@ -377,9 +385,7 @@ describe("GrokSource", () => {
   it("leaves text a rewind repeated undated and keeps the rest", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "rewound",
+      { root: directory, project: "project", id: "rewound" },
       [
         { type: "user", prompt_index: 0, content: [{ type: "text", text: "fix the build" }] },
         {
@@ -400,7 +406,7 @@ describe("GrokSource", () => {
       at: `2026-09-30T${time}.000Z`,
       update: chunk(kind, text),
     });
-    writeUpdates(directory, "project", "rewound", [
+    writeUpdates({ root: directory, project: "project", id: "rewound" }, [
       at("08:01:00", "user_message_chunk", "fix the build"),
       at("08:01:05", "agent_message_chunk", "On it."),
       at("08:05:00", "user_message_chunk", "fix the build"),
@@ -444,16 +450,14 @@ describe("GrokSource", () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     const long = `same${"y".repeat(70_000)}.`;
     writeSession(
-      directory,
-      "project",
-      "long-chunk",
+      { root: directory, project: "project", id: "long-chunk" },
       [
         { type: "assistant", content: "same" },
         { type: "assistant", content: long },
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "long-chunk", [
+    writeUpdates({ root: directory, project: "project", id: "long-chunk" }, [
       { at: "2026-09-30T08:01:00.000Z", update: chunk("agent_message_chunk", "same") },
       { at: "2026-09-30T08:01:30.000Z", update: { sessionUpdate: "turn_completed" } },
       { at: "2026-09-30T08:02:00.000Z", update: chunk("agent_message_chunk", long) },
@@ -475,16 +479,14 @@ describe("GrokSource", () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     const long = `same${"y".repeat(70_000)}.`;
     writeSession(
-      directory,
-      "project",
-      "opaque",
+      { root: directory, project: "project", id: "opaque" },
       [
         { type: "assistant", content: "same" },
         { type: "assistant", content: long },
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "opaque", [
+    writeUpdates({ root: directory, project: "project", id: "opaque" }, [
       { at: "2026-09-30T08:01:00.000Z", update: chunk("agent_message_chunk", "same") },
       { at: "2026-09-30T08:01:30.000Z", update: { sessionUpdate: "turn_completed" } },
       {
@@ -500,9 +502,7 @@ describe("GrokSource", () => {
   it("ignores a twin from before the tool call that precedes the entry", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "anchored",
+      { root: directory, project: "project", id: "anchored" },
       [
         {
           type: "assistant",
@@ -514,7 +514,7 @@ describe("GrokSource", () => {
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "anchored", [
+    writeUpdates({ root: directory, project: "project", id: "anchored" }, [
       { at: "2026-09-30T08:00:30.000Z", update: chunk("agent_message_chunk", "same") },
       { at: "2026-09-30T08:00:40.000Z", update: { sessionUpdate: "turn_completed" } },
       { at: "2026-09-30T08:01:05.000Z", update: chunk("agent_message_chunk", "Starting.") },
@@ -539,9 +539,7 @@ describe("GrokSource", () => {
   it("won't date text after a tool result with a run from before it", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "older",
+      { root: directory, project: "project", id: "older" },
       [
         { type: "assistant", content: "", tool_calls: [{ id: "call-run", name: "bash" }] },
         { type: "tool_result", tool_call_id: "call-run", content: "ok" },
@@ -549,7 +547,7 @@ describe("GrokSource", () => {
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "older", [
+    writeUpdates({ root: directory, project: "project", id: "older" }, [
       { at: "2026-09-30T08:00:30.000Z", update: chunk("agent_message_chunk", "same") },
       {
         at: "2026-09-30T08:01:06.000Z",
@@ -568,9 +566,7 @@ describe("GrokSource", () => {
   it("frees the run of a match it drops for being ambiguous", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "overlap",
+      { root: directory, project: "project", id: "overlap" },
       [
         { type: "assistant", content: "abc" },
         { type: "assistant", content: "abx" },
@@ -578,9 +574,7 @@ describe("GrokSource", () => {
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
     writeUpdates(
-      directory,
-      "project",
-      "overlap",
+      { root: directory, project: "project", id: "overlap" },
       ["abc", "ab", "abx"].flatMap((text, index) => [
         { at: "2026-09-30T08:00:30.000Z", update: { sessionUpdate: "turn_completed" } },
         { at: `2026-09-30T08:0${index + 1}:00.000Z`, update: chunk("agent_message_chunk", text) },
@@ -598,13 +592,11 @@ describe("GrokSource", () => {
       (_, index) => `reply ${index} from a long stretch.`,
     );
     writeSession(
-      directory,
-      "project",
-      "chatty",
+      { root: directory, project: "project", id: "chatty" },
       replies.map((content) => ({ type: "assistant", content })),
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "chatty", [
+    writeUpdates({ root: directory, project: "project", id: "chatty" }, [
       {
         at: "2026-09-30T07:59:00.000Z",
         update: chunk("agent_message_chunk", "reply 0 from a long stretch."),
@@ -628,16 +620,14 @@ describe("GrokSource", () => {
   it("finds the call id and time around a large tool output", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "large",
+      { root: directory, project: "project", id: "large" },
       [
         { type: "assistant", content: "", tool_calls: [{ id: "call-big", name: "bash" }] },
         { type: "tool_result", tool_call_id: "call-big", content: "done" },
       ],
       { created_at: "2026-09-30T08:00:00.000Z", last_active_at: "2026-09-30T09:00:00.000Z" },
     );
-    writeUpdates(directory, "project", "large", [
+    writeUpdates({ root: directory, project: "project", id: "large" }, [
       {
         at: "2026-09-30T08:01:00.000Z",
         update: { sessionUpdate: "tool_call", toolCallId: "call-big", title: "bash" },
@@ -664,9 +654,7 @@ describe("GrokSource", () => {
   it("keeps creation and last activity when a session has one message", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "solo",
+      { root: directory, project: "project", id: "solo" },
       [{ type: "user", content: [{ type: "text", text: "only" }] }],
       {
         created_at: "2026-09-01T00:00:00.000Z",
@@ -682,7 +670,7 @@ describe("GrokSource", () => {
       timestamp: Date.parse("2026-09-03T00:00:00.000Z"),
       timestampSource: "session",
     });
-    const page = await listSourceSessions(new GrokSource(directory), 0, 10);
+    const page = await listSourceSessions(new GrokSource(directory), { offset: 0, limit: 10 });
     expect(page.sessions[0]).toMatchObject({
       createdAt: Date.parse("2026-09-01T00:00:00.000Z"),
       updatedAt: Date.parse("2026-09-03T00:00:00.000Z"),
@@ -692,9 +680,7 @@ describe("GrokSource", () => {
   it("keeps a tool result that completed without text", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     writeSession(
-      directory,
-      "project",
-      "empty-result",
+      { root: directory, project: "project", id: "empty-result" },
       [
         {
           type: "assistant",
@@ -718,10 +704,12 @@ describe("GrokSource", () => {
 
   it("uses the file time when the summary is missing and ignores unsafe ids", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
-    const chat = writeSession(directory, "project", "real", [
+    const chat = writeSession({ root: directory, project: "project", id: "real" }, [
       { type: "user", content: [{ type: "text", text: "kept" }] },
     ]);
-    writeSession(directory, "other", "other-id", [{ type: "assistant", content: "elsewhere" }]);
+    writeSession({ root: directory, project: "other", id: "other-id" }, [
+      { type: "assistant", content: "elsewhere" },
+    ]);
     writeFileSync(
       join(directory, "chat_history.jsonl"),
       `${JSON.stringify({ type: "user", content: [{ type: "text", text: "escaped" }] })}\n`,
@@ -747,7 +735,7 @@ describe("GrokSource", () => {
 
   it("keeps a line whose text holds a line separator", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
-    writeSession(directory, "project", "separator", [
+    writeSession({ root: directory, project: "project", id: "separator" }, [
       { type: "tool_result", tool_call_id: "call-ls", content: "before\u2028after" },
       { type: "assistant", content: "done" },
     ]);
@@ -760,7 +748,7 @@ describe("GrokSource", () => {
 
   it("reads $GROK_HOME/sessions when no path is passed", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-home-"));
-    writeSession(join(directory, "sessions"), "project", "home-id", [
+    writeSession({ root: join(directory, "sessions"), project: "project", id: "home-id" }, [
       { type: "user", content: [{ type: "text", text: "from home" }] },
     ]);
     const previous = process.env.GROK_HOME;

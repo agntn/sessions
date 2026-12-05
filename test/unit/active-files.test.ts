@@ -59,10 +59,9 @@ let root: string;
 function transcript(
   harness: Readonly<Harness>,
   id: string,
-  copy: number,
-  timestamp: number,
-  written: number,
+  times: Readonly<{ copy: number; timestamp: number; written: number }>,
 ): void {
+  const { copy, timestamp, written } = times;
   const path = join(root, harness.path(id, copy));
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(
@@ -85,19 +84,22 @@ afterEach(() => {
 
 describe.each(harnesses)("$name listing bounded by since", (harness) => {
   it("leaves a session last written before the bound unparsed", async () => {
-    transcript(harness, "stale", 1, after, before);
+    transcript(harness, "stale", { copy: 1, timestamp: after, written: before });
     const source = harness.source(root);
 
-    expect((await listSourceSessions(source, 0, 10)).total).toBe(1);
-    expect(await listSourceSessions(source, 0, 10, { since })).toEqual({ total: 0, sessions: [] });
+    expect((await listSourceSessions(source, { offset: 0, limit: 10 })).total).toBe(1);
+    expect(await listSourceSessions(source, { offset: 0, limit: 10, range: { since } })).toEqual({
+      total: 0,
+      sessions: [],
+    });
   });
 
   it("keeps every transcript of a session one recent file reaches", async () => {
-    transcript(harness, "spread", 1, before, before);
-    transcript(harness, "spread", 2, after, after);
+    transcript(harness, "spread", { copy: 1, timestamp: before, written: before });
+    transcript(harness, "spread", { copy: 2, timestamp: after, written: after });
     const source = harness.source(root);
 
-    expect(await listSourceSessions(source, 0, 10, { since })).toEqual({
+    expect(await listSourceSessions(source, { offset: 0, limit: 10, range: { since } })).toEqual({
       total: 1,
       sessions: [
         {

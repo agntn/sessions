@@ -89,8 +89,7 @@ describe("inferred message times", () => {
         const native = await readSourceSession(
           createSource(source, { path: params.path, paths: params.paths }),
           "proof",
-          0,
-          10,
+          { offset: 0, limit: 10 },
         );
         expect(native.messages.map((message) => message.blocks[0]?.text)).toEqual(
           rows.map((row) => row.text),
@@ -100,18 +99,14 @@ describe("inferred message times", () => {
         const emptyRange = await readSourceSession(
           createSource(source, { path: params.path, paths: params.paths }),
           "proof",
-          0,
-          10,
-          {},
+          { offset: 0, limit: 10, range: {} },
         );
         expect(emptyRange.messages).toEqual(native.messages);
         for (const range of [{ since: epoch }, { until: epoch }, { since: epoch, until: epoch }]) {
           const filtered = await readSourceSession(
             createSource(source, { path: params.path, paths: params.paths }),
             "proof",
-            0,
-            10,
-            range,
+            { offset: 0, limit: 10, range: range },
           );
           expect(filtered.indices).toEqual(range.since === undefined ? [2, 3, 4] : [2, 4]);
         }
@@ -134,9 +129,12 @@ describe("inferred message times", () => {
     expect(all.details).not.toHaveProperty("inferredExcluded");
     const source = createSource("pi", { path: params.path });
     expect(
-      (await readSourceSession(source, "proof", 0, 10, { since: epoch })).inferredExcluded,
+      (await readSourceSession(source, "proof", { offset: 0, limit: 10, range: { since: epoch } }))
+        .inferredExcluded,
     ).toBe(2);
-    expect((await readSourceSession(source, "proof", 0, 10)).inferredExcluded).toBe(0);
+    expect(
+      (await readSourceSession(source, "proof", { offset: 0, limit: 10 })).inferredExcluded,
+    ).toBe(0);
   });
 
   it("counts inferred skips only inside the part of a tail that fits", async () => {

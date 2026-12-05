@@ -36,14 +36,22 @@ interface SessionShared {
 type Entry = Readonly<Record<string, unknown>>;
 type Time = Readonly<Pick<Message, "timestamp" | "timestampSource">>;
 
-interface RunPick {
-  readonly index: number;
+/** Which run to look for, and how high to look. */
+interface RunQuery {
   readonly kind: ChunkKind;
   readonly text: string;
-  readonly found: number;
   readonly ceiling: number;
+}
+
+/** A run lookup that also stops at the entry's floor. */
+interface RunReach extends RunQuery {
   /** First run written after the last tool result before the entry; nothing earlier is its own. */
   readonly floor: number;
+}
+
+interface RunPick extends RunReach {
+  readonly index: number;
+  readonly found: number;
 }
 
 interface EntryKey {
@@ -396,6 +404,14 @@ function chunkRunFor(
 /** A run's text: read in full, read from the line's start, `null` when unreadable. */
 type RunText = string | null | undefined;
 
+/** One line of `updates.jsonl`, cut down to what dating needs. */
+interface Update {
+  readonly kind: string;
+  readonly head: string;
+  readonly at: number | undefined;
+  readonly run: RunText;
+}
+
 /**
  * Text that opens a run, read whole from a short line and from the kept start of a long one.
  *
@@ -550,12 +566,12 @@ class MessageTimes {
       const metaAt = line.tail.lastIndexOf(META_KEY);
       const at = updateTime(head, metaAt === -1 ? "" : line.tail.toString("utf8", metaAt));
       const opensRun = isChunkKind(kind) && kind !== times.previousKind;
-      times.add(
+      times.add({
         kind,
         head,
         at,
-        opensRun ? runText(line.head.toString("utf8"), line.whole) : undefined,
-      );
+        run: opensRun ? runText(line.head.toString("utf8"), line.whole) : undefined,
+      });
     }
     return times;
   }
@@ -586,7 +602,7 @@ class MessageTimes {
       if (key?.kind === undefined) continue;
       const ceiling = Math.min(taken[key.kind], bound[key.kind]) - 1;
       const floor = floors[index]?.[key.kind] ?? 0;
-      const found = this.lastMatch(key.kind, key.text, ceiling, floor);
+      const found = this.lastMatch({ kind: key.kind, text: key.text, ceiling, floor });
       if (found === -1) continue;
       picks.push({ index, kind: key.kind, text: key.text, found, ceiling, floor });
       taken[key.kind] = found;
@@ -668,17 +684,11 @@ class MessageTimes {
    * The latest run at or below `ceiling` whose text opens `text`, found through an index.
    *
    * @param which - All runs, or only the unclaimed ones.
-   * @param kind - Chunk kind.
-   * @param text - Entry prefix.
-   * @param ceiling - Highest run allowed.
+   * @param query - Chunk kind, entry prefix and ceiling.
    * @returns {number} The run, or -1.
    */
-  private latestPrefix(
-    which: "every" | "unclaimed",
-    kind: ChunkKind,
-    text: string,
-    ceiling: number,
-  ): number {
+  private latestPrefix(which: "every" | "unclaimed", query: RunQuery): number {
+    const { kind, text, ceiling } = query;
     const index = this[which][kind];
     let best = -1;
     for (const length of index.lengths) {
@@ -699,14 +709,15 @@ class MessageTimes {
   private hasTwin(pick: RunPick): boolean {
     const free = this.unclaimed[pick.kind];
     if (this.inReach(pick, lastAtMost(free.opaque, pick.ceiling))) return true;
-    return this.latestPrefix("unclaimed", pick.kind, pick.text, pick.ceiling) >= pick.floor;
+    return this.latestPrefix("unclaimed", pick) >= pick.floor;
   }
 
   private inReach(pick: RunPick, index: number | undefined): boolean {
     return index !== undefined && index >= pick.floor;
   }
 
-  private add(kind: string, head: string, at: number | undefined, run: RunText): void {
+  private add(update: Update): void {
+    const { kind, head, at, run } = update;
     this.previousKind = kind;
     if (at === undefined) return;
     if (kind === "tool_call" || kind === "tool_call_update") this.addTool(head, at);
@@ -770,9 +781,9 @@ class MessageTimes {
     return tool ? { anchor: tool.first, upper: tool.firstCut } : {};
   }
 
-  private lastMatch(kind: ChunkKind, text: string, ceiling: number, floor: number): number {
-    const found = this.latestPrefix("every", kind, text, ceiling);
-    return found >= floor ? found : -1;
+  private lastMatch(reach: RunReach): number {
+    const found = this.latestPrefix("every", reach);
+    return found >= reach.floor ? found : -1;
   }
 }
 

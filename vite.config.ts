@@ -2,11 +2,7 @@ import oxfmt from "@agntn/ox/oxfmt";
 import oxlint from "@agntn/ox/oxlint";
 import { defineConfig } from "vite-plus";
 
-const readonlyParams = oxlint.rules?.["typescript/prefer-readonly-parameter-types"];
-if (!Array.isArray(readonlyParams)) {
-  throw new TypeError("@agntn/ox no longer configures typescript/prefer-readonly-parameter-types");
-}
-const [severity, options] = readonlyParams;
+const [severity, options] = oxlint.rules["typescript/prefer-readonly-parameter-types"];
 
 /** Lint, format and test run on Vite+. The build stays on obuild (`build.config.ts`). */
 export default defineConfig({
@@ -20,7 +16,7 @@ export default defineConfig({
         {
           ...options,
           allow: [
-            ...(options?.allow ?? []),
+            ...options.allow,
             /** `onRecord` hands callers the public `Message`, mutable as it always was. */
             { from: "file", name: "SourceRecord" },
           ],

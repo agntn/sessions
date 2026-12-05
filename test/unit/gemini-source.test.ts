@@ -720,7 +720,7 @@ describe("GeminiSource .jsonl chats", () => {
       ...injected.map((text, i) => ({ ...user, id: `c${i}`, content: [{ text }] })),
       { ...user, id: "3", content: [{ text: "fix the login test" }] },
     ]);
-    const page = await listSourceSessions(new GeminiSource(tempDir), 0, 10);
+    const page = await listSourceSessions(new GeminiSource(tempDir), { offset: 0, limit: 10 });
 
     expect(page.sessions[0]?.snippet).toBe("fix the login test");
   });

@@ -210,18 +210,26 @@ describe("session lists", () => {
   it("splits POSIX paths only at slashes", async () => {
     piSession("backslash", 5, `${CWD}\\other`);
     const source = new PiSource(directory);
-    const page = await listSourceSessions(source, 0, 10, { cwd: CWD });
+    const page = await listSourceSessions(source, { offset: 0, limit: 10, range: { cwd: CWD } });
     expect(page.sessions.map(({ id }) => id)).toEqual(["nested", "root"]);
-    const named = await listSourceSessions(source, 0, 10, { cwd: `${CWD}\\other` });
+    const named = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: { cwd: `${CWD}\\other` },
+    });
     expect(named.sessions.map(({ id }) => id)).toEqual(["backslash"]);
     piSession("trailing", 6, `${CWD}\\`);
-    const trailing = await listSourceSessions(source, 0, 10, { cwd: `${CWD}\\` });
+    const trailing = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: { cwd: `${CWD}\\` },
+    });
     expect(trailing.sessions.map(({ id }) => id)).toEqual(["trailing"]);
   });
 
   it("carry each session's working directory and keep the filter before the window", async () => {
     const source = new PiSource(directory);
-    const all = await listSourceSessions(source, 0, 10);
+    const all = await listSourceSessions(source, { offset: 0, limit: 10 });
     expect(all.sessions.map(({ id, cwd }) => [id, cwd])).toEqual([
       ["homeless", undefined],
       ["sibling", `${CWD}-two`],
@@ -229,20 +237,32 @@ describe("session lists", () => {
       ["root", CWD],
     ]);
 
-    const first = await listSourceSessions(source, 0, 1, { cwd: `${CWD}/` });
+    const first = await listSourceSessions(source, {
+      offset: 0,
+      limit: 1,
+      range: { cwd: `${CWD}/` },
+    });
     expect(first.total).toBe(2);
     expect(first.sessions.map(({ id }) => id)).toEqual(["nested"]);
-    const second = await listSourceSessions(source, 1, 1, { cwd: CWD });
+    const second = await listSourceSessions(source, { offset: 1, limit: 1, range: { cwd: CWD } });
     expect(second.sessions.map(({ id }) => id)).toEqual(["root"]);
-    expect((await listSourceSessions(source, 0, 10, { cwd: "/" })).total).toBe(3);
-    const dotted = await listSourceSessions(source, 0, 10, { cwd: "/work//project/./packages/.." });
+    expect(
+      (await listSourceSessions(source, { offset: 0, limit: 10, range: { cwd: "/" } })).total,
+    ).toBe(3);
+    const dotted = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: { cwd: "/work//project/./packages/.." },
+    });
     expect(dotted.total).toBe(2);
   });
 
   it("refuses a blank or relative directory before opening the store", async () => {
     const source = new PiSource(directory);
     for (const cwd of ["", " ", "work/project"]) {
-      await expect(listSourceSessions(source, 0, 1, { cwd })).rejects.toThrow(RangeError);
+      await expect(
+        listSourceSessions(source, { offset: 0, limit: 1, range: { cwd } }),
+      ).rejects.toThrow(RangeError);
     }
   });
 
@@ -264,7 +284,7 @@ describe("session lists", () => {
     ]);
     const source = new OpenCodeSource(path);
 
-    const all = await listSourceSessions(source, 0, 10);
+    const all = await listSourceSessions(source, { offset: 0, limit: 10 });
     expect(all.sessions.map(({ id, cwd }) => [id, cwd])).toEqual([
       ["windows", "C:\\Work\\Project"],
       ["orphan", undefined],
@@ -273,11 +293,13 @@ describe("session lists", () => {
       ["root", CWD],
       ["blank", undefined],
     ]);
-    expect((await listSourceSessions(source, 0, 10, { cwd: "/" })).total).toBe(3);
-    const page = await listSourceSessions(source, 1, 1, { cwd: CWD });
+    expect(
+      (await listSourceSessions(source, { offset: 0, limit: 10, range: { cwd: "/" } })).total,
+    ).toBe(3);
+    const page = await listSourceSessions(source, { offset: 1, limit: 1, range: { cwd: CWD } });
     expect(page).toMatchObject({ total: 2, sessions: [{ id: "root", cwd: CWD }] });
     for (const cwd of ["C:\\work", "c:/WORK/", "C:/work/./project"]) {
-      const windows = await listSourceSessions(source, 0, 10, { cwd });
+      const windows = await listSourceSessions(source, { offset: 0, limit: 10, range: { cwd } });
       expect(windows.sessions.map(({ id }) => id)).toEqual(["windows"]);
     }
   });

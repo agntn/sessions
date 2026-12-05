@@ -1160,7 +1160,10 @@ describe("CodexSource forks", () => {
   });
 
   it("ends the copy at a turn it can't date rather than hide the fork's messages", async () => {
-    const plain = ({ ordinal: _, ...rest }: Readonly<Record<string, unknown>>) => rest;
+    const plain = (record: Readonly<Record<string, unknown>>) => {
+      const { ordinal: _, ...rest } = record;
+      return rest;
+    };
     writeJsonl(
       file,
       [

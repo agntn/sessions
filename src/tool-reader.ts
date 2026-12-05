@@ -358,22 +358,33 @@ function listingOptions(filter?: SessionListFilter): SourceReadOptions {
   };
 }
 
+/** Page and filters of a session listing. */
+export interface ToolListOptions {
+  readonly offset: number;
+  readonly limit: number;
+  readonly range?: SessionListFilter;
+}
+
+/** Page, time bounds and filters of one session read. */
+export interface ToolReadOptions {
+  readonly offset: number;
+  readonly limit: number;
+  readonly range?: SessionReadFilter;
+}
+
 /**
  * Lists bounded summaries while retaining at most one short text per session.
  *
  * @param source - Native harness source.
- * @param offset - Session offset, starting at zero.
- * @param limit - Maximum summaries to return.
- * @param range - Optional inclusive last activity bounds, absolute working directory and owner id.
+ * @param options - Session offset, page size and filters.
  * @returns {Promise<ToolSummaryWindow>} Bounded summaries and the total session count.
  * @throws {RangeError} When the window, the bounds or the directory can't select anything.
  */
 export async function listSourceSessions(
   source: Readonly<Source>,
-  offset: number,
-  limit: number,
-  range?: SessionListFilter,
+  options: ToolListOptions,
 ): Promise<ToolSummaryWindow> {
+  const { offset, limit, range } = options;
   validateWindow(offset, limit, range);
   if (source.summaryWindow) {
     const projected = await source.summaryWindow(offset, limit, range);
@@ -405,18 +416,15 @@ export async function listSourceSessions(
  *
  * @param source - Native harness source.
  * @param sessionId - Exact native session identifier.
- * @param offset - Message offset, starting at zero.
- * @param limit - Maximum matching messages to retain.
- * @param range - Optional inclusive time bounds and read filters.
+ * @param options - Message offset, page size, time bounds and filters.
  * @returns {Promise<ToolMessageWindow>} Bounded messages, the total message count, and how many inferred times the bounds skipped.
  */
 export async function readSourceSession(
   source: Readonly<Source>,
   sessionId: string,
-  offset: number,
-  limit: number,
-  range?: Readonly<SessionReadFilter>,
+  options: ToolReadOptions,
 ): Promise<ToolMessageWindow> {
+  const { offset, limit, range } = options;
   validateWindow(offset, limit, range);
   const selection = new ReadSelection(range);
   const messages: Message[] = [];

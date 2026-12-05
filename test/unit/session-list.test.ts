@@ -393,7 +393,11 @@ describe("session listing across harnesses", () => {
       db.close();
     }
     const source = new OpenCodeSource(path);
-    const first = await listSourceSessions(source, 0, 1, { since: 150, until: 200 });
+    const first = await listSourceSessions(source, {
+      offset: 0,
+      limit: 1,
+      range: { since: 150, until: 200 },
+    });
     expect(first.total).toBe(2);
     expect(first.sessions[0]).toMatchObject({
       id: "recent",
@@ -402,9 +406,15 @@ describe("session listing across harnesses", () => {
       messageCount: 2,
       snippet: "first",
     });
-    const second = await listSourceSessions(source, 1, 1, { since: 150, until: 200 });
+    const second = await listSourceSessions(source, {
+      offset: 1,
+      limit: 1,
+      range: { since: 150, until: 200 },
+    });
     expect(second.sessions[0]?.id).toBe("older");
-    expect((await listSourceSessions(source, 0, 1, { since: 400 })).total).toBe(0);
+    expect(
+      (await listSourceSessions(source, { offset: 0, limit: 1, range: { since: 400 } })).total,
+    ).toBe(0);
   });
 
   it("reads whole OpenCode sessions that reach activeSince, never the ended ones", async () => {
@@ -448,9 +458,7 @@ describe("session listing across harnesses", () => {
         readonly execute: (
           id: string,
           params: Readonly<Record<string, unknown>>,
-          signal?: undefined,
-          onUpdate?: undefined,
-          ctx?: unknown,
+          ...host: readonly unknown[]
         ) => Promise<unknown>;
       }
     >();
@@ -490,9 +498,7 @@ describe("session listing across harnesses", () => {
       (
         id: string,
         params: Readonly<Record<string, unknown>>,
-        signal?: undefined,
-        onUpdate?: undefined,
-        ctx?: unknown,
+        ...host: readonly unknown[]
       ) => Promise<unknown>
     >();
     await ompExtension({
