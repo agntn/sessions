@@ -41,6 +41,14 @@ interface SessionFile {
   readonly mtime: number;
 }
 
+/** What a session's header and file say about every entry in it. */
+interface EntrySession {
+  readonly sessionId: string;
+  readonly sessionTimestamp: string;
+  readonly sessionContext: StringContext | undefined;
+  readonly mtime: number;
+}
+
 interface NormalizedEntry {
   readonly message: Message;
   readonly sessionContext?: StringContext;
@@ -261,11 +269,9 @@ export class OpenClawSource implements Source {
 
   private normalizeEntry(
     entry: Readonly<Record<string, unknown>>,
-    sessionId: string,
-    sessionTimestamp: string,
-    sessionContext: StringContext | undefined,
-    mtime: number,
+    session: EntrySession,
   ): NormalizedEntry | undefined {
+    const { sessionId, sessionTimestamp, sessionContext, mtime } = session;
     if (!isRecord(entry.message)) return undefined;
     const role = nativeRole(entry.message.role);
     if (!role) return undefined;
@@ -316,13 +322,12 @@ export class OpenClawSource implements Source {
         cwd = scalarText(entry.cwd) || cwd;
       }
       if (entry.type !== "message") return undefined;
-      const normalized = this.normalizeEntry(
-        entry,
+      const normalized = this.normalizeEntry(entry, {
         sessionId,
         sessionTimestamp,
         sessionContext,
-        file.mtime,
-      );
+        mtime: file.mtime,
+      });
       if (!normalized) return undefined;
       sessionContext = normalized.sessionContext;
       const { message } = normalized;

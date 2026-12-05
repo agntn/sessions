@@ -13,10 +13,9 @@ import {
 
 function message(
   sessionId: string,
-  role: Message["role"],
-  timestamp: number,
-  text: string,
+  fields: Readonly<Pick<Message, "role" | "timestamp">> & { readonly text: string },
 ): Message {
+  const { role, timestamp, text } = fields;
   return {
     source: "fixture",
     sessionId,
@@ -46,13 +45,13 @@ describe("tool session reader", () => {
   it("groups streamed messages into a bounded summary page", async () => {
     const source = new FixtureSource();
     source.messages.push(
-      message("older", "assistant", 30, "fallback"),
-      message("newer", "user", 40, "# AGENTS.md instructions for /tmp"),
-      message("older", "user", 10, "actual question"),
-      message("newer", "assistant", 50, "useful reply"),
+      message("older", { role: "assistant", timestamp: 30, text: "fallback" }),
+      message("newer", { role: "user", timestamp: 40, text: "# AGENTS.md instructions for /tmp" }),
+      message("older", { role: "user", timestamp: 10, text: "actual question" }),
+      message("newer", { role: "assistant", timestamp: 50, text: "useful reply" }),
     );
 
-    const result = await listSourceSessions(source, 0, 1);
+    const result = await listSourceSessions(source, { offset: 0, limit: 1 });
 
     expect(result).toEqual({
       total: 2,
@@ -90,7 +89,7 @@ describe("tool session reader", () => {
       };
     };
 
-    const result = await listSourceSessions(source, 20, 10);
+    const result = await listSourceSessions(source, { offset: 20, limit: 10 });
 
     expect(result.total).toBe(30);
     expect(result.sessions[0]?.snippet).toHaveLength(80);
@@ -100,9 +99,16 @@ describe("tool session reader", () => {
 
   it("hands the listing directory and activity bound to the source", async () => {
     const source = new FixtureSource();
-    source.messages.push({ ...message("here", "user", 5, "hi"), context: { cwd: "/work/app" } });
+    source.messages.push({
+      ...message("here", { role: "user", timestamp: 5, text: "hi" }),
+      context: { cwd: "/work/app" },
+    });
 
-    const result = await listSourceSessions(source, 0, 10, { since: 1, cwd: "/work/app" });
+    const result = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: { since: 1, cwd: "/work/app" },
+    });
 
     expect(source.readOptions).toEqual({ activeSince: 1, cwd: "/work/app" });
     expect(result.sessions.map((session) => session.id)).toEqual(["here"]);
@@ -111,13 +117,19 @@ describe("tool session reader", () => {
   it("excludes invalid timestamps only for filtered reads", async () => {
     const source = new FixtureSource();
     source.messages.push(
-      message("wanted", "user", NaN, "invalid"),
-      message("wanted", "user", Infinity, "infinite"),
-      message("wanted", "user", 9e15, "outside Date"),
-      message("wanted", "user", 2, "valid"),
+      message("wanted", { role: "user", timestamp: NaN, text: "invalid" }),
+      message("wanted", { role: "user", timestamp: Infinity, text: "infinite" }),
+      message("wanted", { role: "user", timestamp: 9e15, text: "outside Date" }),
+      message("wanted", { role: "user", timestamp: 2, text: "valid" }),
     );
-    expect((await readSourceSession(source, "wanted", 0, 10)).messages).toHaveLength(4);
-    const filtered = await readSourceSession(source, "wanted", 0, 10, { since: 0 });
+    expect(
+      (await readSourceSession(source, "wanted", { offset: 0, limit: 10 })).messages,
+    ).toHaveLength(4);
+    const filtered = await readSourceSession(source, "wanted", {
+      offset: 0,
+      limit: 10,
+      range: { since: 0 },
+    });
     expect(filtered.indices).toEqual([3]);
     expect(filtered.total).toBe(4);
   });
@@ -125,13 +137,13 @@ describe("tool session reader", () => {
   it("keeps only the requested message window while counting the exact session", async () => {
     const source = new FixtureSource();
     source.messages.push(
-      message("other", "user", 1, "ignore"),
-      message("wanted", "user", 2, "first"),
-      message("wanted", "assistant", 3, "second"),
-      message("wanted", "assistant", 4, "third"),
+      message("other", { role: "user", timestamp: 1, text: "ignore" }),
+      message("wanted", { role: "user", timestamp: 2, text: "first" }),
+      message("wanted", { role: "assistant", timestamp: 3, text: "second" }),
+      message("wanted", { role: "assistant", timestamp: 4, text: "third" }),
     );
 
-    const result = await readSourceSession(source, "wanted", 1, 1);
+    const result = await readSourceSession(source, "wanted", { offset: 1, limit: 1 });
 
     expect(source.readOptions).toEqual({ sessionId: "wanted" });
     expect(result.total).toBe(3);
@@ -140,12 +152,15 @@ describe("tool session reader", () => {
   it("keeps the newest matching messages under their original indices", async () => {
     const source = new FixtureSource();
     source.messages.push(
-      message("wanted", "user", 1, "one"),
-      message("other", "user", 2, "ignore"),
-      { ...message("wanted", "user", 3, "guessed"), timestampSource: "file" },
-      message("wanted", "assistant", 4, "two"),
-      message("wanted", "user", 5, "three"),
-      message("wanted", "assistant", 6, "four"),
+      message("wanted", { role: "user", timestamp: 1, text: "one" }),
+      message("other", { role: "user", timestamp: 2, text: "ignore" }),
+      {
+        ...message("wanted", { role: "user", timestamp: 3, text: "guessed" }),
+        timestampSource: "file",
+      },
+      message("wanted", { role: "assistant", timestamp: 4, text: "two" }),
+      message("wanted", { role: "user", timestamp: 5, text: "three" }),
+      message("wanted", { role: "assistant", timestamp: 6, text: "four" }),
     );
 
     const last = await readSourceSessionTail(source, "wanted", { limit: 2 });
@@ -168,7 +183,7 @@ describe("tool session reader", () => {
     expect(short.messages.map((item) => item.blocks[0]?.text)).toEqual(["two", "three", "four"]);
     expect(short.inferredExcluded).toBe(0);
 
-    source.messages.push(message("wanted", "user", 7, "five"));
+    source.messages.push(message("wanted", { role: "user", timestamp: 7, text: "five" }));
     expect((await readSourceSessionTail(source, "wanted", { limit: 2 })).indices).toEqual([4, 5]);
     await expect(readSourceSessionTail(source, "wanted", { limit: 0 })).rejects.toThrow(RangeError);
   });

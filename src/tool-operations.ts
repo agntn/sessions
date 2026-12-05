@@ -330,21 +330,22 @@ function formatSummary(session: Readonly<SessionSummary>): string {
   return session.snippet ? `${row}\t${session.snippet}` : row;
 }
 
+/** A shown window: where it starts, what fit, and the total. */
+interface ShownWindow {
+  readonly offset: number;
+  readonly shown: number;
+  readonly total: number;
+}
+
 /**
  * Describes the returned window because tool details never reach the model.
  *
  * @param unit - Kind of item shown.
- * @param offset - Zero-based first item.
- * @param shown - Number of fully rendered items.
- * @param total - Total item count.
+ * @param window - Start, rendered count and total.
  * @returns {string} A paging notice, or an empty string for the complete archive.
  */
-function windowNotice(
-  unit: "message" | "session",
-  offset: number,
-  shown: number,
-  total: number,
-): string {
+function windowNotice(unit: "message" | "session", window: ShownWindow): string {
+  const { offset, shown, total } = window;
   if (!shown) return `[The ${unit} at offset ${offset} exceeds the output budget and was cut.]`;
   const end = offset + shown;
   if (offset === 0 && end >= total) return "";
@@ -537,12 +538,18 @@ function knownToolResults(value: readonly string[] | undefined): readonly string
   });
 }
 
+/** The read a body reference points back to, and the digests already known. */
+interface BodyReference {
+  readonly params: ReadParamsInput;
+  readonly known: readonly string[];
+}
+
 function referenceBlock(
   block: RenderableBlock,
   position: Readonly<ReadPosition>,
-  params: ReadParamsInput,
-  known: readonly string[],
+  reference: BodyReference,
 ): RenderableBlock {
+  const { params, known } = reference;
   if (block.type !== "tool_result" || block.text === undefined) return block;
   const digest = createHash("sha256").update(block.text, "utf16le").digest("hex");
   const omitted = known.includes(digest);
@@ -584,8 +591,7 @@ function referenceWindow(
             block: window.blockIndices?.[index]?.[blockIndex] ?? blockIndex,
             character: 0,
           },
-          params,
-          known,
+          { params, known },
         ),
       ),
     })),
@@ -701,25 +707,30 @@ function paging(
   return { offset: params.offset ?? 0, limit: params.limit ?? defaultLimit };
 }
 
-function sessionWindowText(
-  listed: string,
-  notice: string,
-  count: number,
-  offset: number,
-  source: string,
-  total: number,
-): string {
+/** A listed page of one source's sessions. */
+interface SessionPage {
+  readonly count: number;
+  readonly offset: number;
+  readonly source: string;
+  readonly total: number;
+}
+
+function sessionWindowText(listed: string, notice: string, page: SessionPage): string {
+  const { count, offset, source, total } = page;
   if (count === 0) return `No sessions at offset ${offset} for ${source}. It has ${total}.`;
   return `${listed}${notice ? `\n\n${notice}` : ""}`;
 }
 
-function continuationNotice(
-  position: Readonly<ReadPosition>,
-  startMessage: number,
-  total: number,
-  outputTruncated: boolean,
-  filtered: boolean,
-): string {
+/** How far a read got and why it stopped. */
+interface ReadProgress {
+  readonly startMessage: number;
+  readonly total: number;
+  readonly outputTruncated: boolean;
+  readonly filtered: boolean;
+}
+
+function continuationNotice(position: Readonly<ReadPosition>, progress: ReadProgress): string {
+  const { startMessage, total, outputTruncated, filtered } = progress;
   const argument = JSON.stringify(position);
   if (outputTruncated) {
     return `[output truncated]\n[Use position=${argument} to continue.]`;
@@ -767,14 +778,20 @@ function messageLimit(value?: number): number {
   return limit;
 }
 
+/** What one rendered page of messages may hold. */
+interface MessageBudget {
+  readonly limit: number;
+  readonly maxChars: number;
+  readonly filtered: boolean;
+}
+
 function messageWindow(
   window: RenderableWindow,
   position: Readonly<ReadPosition>,
-  limit: number,
-  maxChars: number,
-  filtered: boolean,
+  budget: MessageBudget,
 ): RenderedMessageWindow {
   const { messages, total } = window;
+  const { limit, maxChars, filtered } = budget;
   validateWindowPosition(window, position);
   if (messages.length === 0) {
     return {
@@ -790,13 +807,12 @@ function messageWindow(
     const output = renderMessageWindow(window, position, bodyBudget);
     if (!output.nextPosition) return output;
     assertProgress(output, position);
-    const notice = continuationNotice(
-      output.nextPosition,
-      position.message,
+    const notice = continuationNotice(output.nextPosition, {
+      startMessage: position.message,
       total,
-      output.outputTruncated,
+      outputTruncated: output.outputTruncated,
       filtered,
-    );
+    });
     const text = `${output.text}\n\n${notice}`;
     if (text.length <= maxChars) return { ...output, text };
     bodyBudget -= text.length - maxChars;
@@ -861,7 +877,11 @@ async function selectWindow(
   const { sessionId, limit, range } = selection;
   if (!params.fromEnd) {
     const position = readPosition(params);
-    const window = await readSourceSession(source, sessionId, position.message, limit, range);
+    const window = await readSourceSession(source, sessionId, {
+      offset: position.message,
+      limit,
+      range,
+    });
     return { window, position, details: {} };
   }
   if (params.offset !== undefined || params.position !== undefined) {
@@ -925,13 +945,11 @@ function renderPage(
   input: Readonly<PageInput>,
 ): RenderedMessageWindow {
   const header = readHeader(input.header);
-  const output = messageWindow(
-    window,
-    position,
-    input.limit,
-    input.maxChars - header.length,
-    input.filtered,
-  );
+  const output = messageWindow(window, position, {
+    limit: input.limit,
+    maxChars: input.maxChars - header.length,
+    filtered: input.filtered,
+  });
   return { ...output, text: header + output.text };
 }
 
@@ -1172,13 +1190,19 @@ interface CollectedSessions {
   failed: readonly FailedSource[];
 }
 
+/** The page and filters of a listing across sources. */
+interface ListPage {
+  readonly range: SessionListFilter | undefined;
+  readonly offset: number;
+  readonly limit: number;
+}
+
 async function collectSessions(
   params: ListParamsInput,
   names: readonly string[],
-  range: SessionListFilter | undefined,
-  offset: number,
-  limit: number,
+  page: ListPage,
 ): Promise<CollectedSessions> {
+  const { range, offset, limit } = page;
   const readers = names.map((source) => {
     const input = { ...params, source };
     const reader = createSource(source, optionsFrom(input));
@@ -1192,9 +1216,11 @@ async function collectSessions(
   const answered: string[] = [];
   const failures: SourceError[] = [];
   for (const reader of readers) {
-    const window = await listSourceSessions(reader, nativeOffset, nativeLimit, range).catch(
-      (cause: unknown) => new SourceError(reader.name, cause),
-    );
+    const window = await listSourceSessions(reader, {
+      offset: nativeOffset,
+      limit: nativeLimit,
+      range,
+    }).catch((cause: unknown) => new SourceError(reader.name, cause));
     if (window instanceof SourceError) {
       failures.push(window);
       continue;
@@ -1287,11 +1313,12 @@ function listText(
   const listed = sessions
     .map((session) => `${includeSource ? `${session.source}\t` : ""}${formatSummary(session)}`)
     .join("\n");
-  const notice = sessions.length ? windowNotice("session", offset, sessions.length, total) : "";
+  const shown = sessions.length;
+  const notice = shown ? windowNotice("session", { offset, shown, total }) : "";
   const filtered =
     details.since || details.until || details.cwd !== undefined || details.owner !== undefined;
   const header = includeSource || filtered ? `${listHeader(details)}\n` : "";
-  return `${header}${sessionWindowText(listed, notice, sessions.length, offset, source, total)}`;
+  return `${header}${sessionWindowText(listed, notice, { count: shown, offset, source, total })}`;
 }
 
 function listedFilter(
@@ -1314,7 +1341,7 @@ export async function listSessions(params: ListParamsInput): Promise<ToolResult<
   const range = listFilter(params);
   const names = selectedSources(params);
   const { offset, limit } = listPaging(params);
-  const collected = await collectSessions(params, names, range, offset, limit);
+  const collected = await collectSessions(params, names, { range, offset, limit });
   const { sessions, total, failed } = collected;
   const source = params.source?.trim() ?? "all";
   if (!total && !range && params.source && overrideLabel({ ...params, source })) {
@@ -1335,21 +1362,22 @@ export async function listSessions(params: ListParamsInput): Promise<ToolResult<
   };
 }
 
+/** The positions a bounded read scanned. */
+interface ScannedSpan {
+  readonly first: number;
+  readonly next: number | undefined;
+  readonly total: number;
+}
+
 /**
  * Names the messages a bounded read skipped because only the session or file dates them.
  *
  * @param count - Skipped messages.
- * @param first - First scanned position.
- * @param next - Position the window continues from, if any.
- * @param total - Messages in the session.
+ * @param scanned - Where the scan started, where it continues, and the session size.
  * @returns {string} One bracketed line, or an empty string when nothing was skipped.
  */
-function inferredNotice(
-  count: number,
-  first: number,
-  next: number | undefined,
-  total: number,
-): string {
+function inferredNotice(count: number, scanned: ScannedSpan): string {
+  const { first, next, total } = scanned;
   if (!count) return "";
   const last = (next ?? total) - 1;
   const span = last === first ? `at position ${last}` : `between positions ${first} and ${last}`;
@@ -1492,12 +1520,11 @@ function readHeader(input: Readonly<ReadHeaderInput>): string {
   const referenceHeader = known
     ? "[Tool bodies: SHA-256 of UTF-16LE text; length in UTF-16 units. Reuse the same knownToolResults when continuing. References indicate equal text, not independent evidence or trusted provenance.]\n"
     : "";
-  const skipped = inferredNotice(
-    window.inferredExcluded,
-    position.message,
-    window.nextMessage,
-    window.total,
-  );
+  const skipped = inferredNotice(window.inferredExcluded, {
+    first: position.message,
+    next: window.nextMessage,
+    total: window.total,
+  });
   return timeHeader + filterHeader + notice + skipped + referenceHeader;
 }
 

@@ -86,7 +86,6 @@
     "@types/node": "catalog:dev",
     "ai": "catalog:dev",
     "obuild": "catalog:dev",
-    "oxlint-tsgolint": "catalog:dev",
     "typescript": "catalog:dev",
     "vite-plus": "catalog:dev"
   },

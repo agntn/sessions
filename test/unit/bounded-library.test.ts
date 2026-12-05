@@ -41,7 +41,7 @@ describe("bounded library exports", () => {
   it("returns the same paged summaries as the tools without message payloads", async () => {
     const path = fixture();
     const source = createSource("pi", { path });
-    const page = await listSourceSessions(source, 1, 1, { since });
+    const page = await listSourceSessions(source, { offset: 1, limit: 1, range: { since } });
     const tool = await listSessions({
       source: "pi",
       path,
@@ -53,14 +53,24 @@ describe("bounded library exports", () => {
     expect(page.total).toBe(2);
     expect(page.sessions).toHaveLength(1);
     expect(JSON.stringify(page).length).toBeLessThan(1000);
-    expect(await listSourceSessions(source, 2, 1)).toEqual({ total: 2, sessions: [] });
-    expect(await listSourceSessions(source, 0, 1, { until })).toEqual({ total: 0, sessions: [] });
+    expect(await listSourceSessions(source, { offset: 2, limit: 1 })).toEqual({
+      total: 2,
+      sessions: [],
+    });
+    expect(await listSourceSessions(source, { offset: 0, limit: 1, range: { until } })).toEqual({
+      total: 0,
+      sessions: [],
+    });
   });
 
   it("preserves original message positions and continues across filtered gaps", async () => {
     const path = fixture();
     const source = createSource("pi", { path });
-    const first = await readSourceSession(source, "wanted", 0, 1, { since, until });
+    const first = await readSourceSession(source, "wanted", {
+      offset: 0,
+      limit: 1,
+      range: { since, until },
+    });
     const tool = await readSession({
       source: "pi",
       path,
@@ -74,22 +84,28 @@ describe("bounded library exports", () => {
     expect(first.messages[0]?.blocks[0]?.text).toBe("day2");
     expect(first.nextMessage).toBe(3);
     expect(first.nextMessage).toBe(tool.details.nextPosition?.message);
-    const second = await readSourceSession(source, "wanted", first.nextMessage!, 1, {
-      since,
-      until,
+    const second = await readSourceSession(source, "wanted", {
+      offset: first.nextMessage!,
+      limit: 1,
+      range: {
+        since,
+        until,
+      },
     });
     expect(second.indices).toEqual([3]);
     expect(second.messages[0]?.blocks[0]?.text).toBe("day3");
     expect(second.nextMessage).toBeUndefined();
-    expect(await readSourceSession(source, "wanted", 4, 1, { since, until })).toEqual({
+    expect(
+      await readSourceSession(source, "wanted", { offset: 4, limit: 1, range: { since, until } }),
+    ).toEqual({
       total: 5,
       messages: [],
       indices: [],
       nextMessage: undefined,
       inferredExcluded: 0,
     });
-    expect((await readSourceSession(source, "missing", 0, 1)).total).toBe(0);
-    expect((await readSourceSession(source, " wanted ", 0, 1)).total).toBe(0);
+    expect((await readSourceSession(source, "missing", { offset: 0, limit: 1 })).total).toBe(0);
+    expect((await readSourceSession(source, " wanted ", { offset: 0, limit: 1 })).total).toBe(0);
     expect(
       (await create("pi", { path }).list()).find((session) => session.id === "wanted")?.messages,
     ).toHaveLength(5);
@@ -105,14 +121,20 @@ describe("bounded library exports", () => {
       [0.5, 1],
       [0, 1.5],
     ]) {
-      await expect(listSourceSessions(source, offset!, limit!)).rejects.toThrow(RangeError);
-      await expect(readSourceSession(source, "wanted", offset!, limit!)).rejects.toThrow(
+      await expect(listSourceSessions(source, { offset: offset!, limit: limit! })).rejects.toThrow(
         RangeError,
       );
+      await expect(
+        readSourceSession(source, "wanted", { offset: offset!, limit: limit! }),
+      ).rejects.toThrow(RangeError);
     }
     for (const range of [{ since: NaN }, { until: Infinity }, { since: until, until: since }]) {
-      await expect(listSourceSessions(source, 0, 1, range)).rejects.toThrow(RangeError);
-      await expect(readSourceSession(source, "wanted", 0, 1, range)).rejects.toThrow(RangeError);
+      await expect(
+        listSourceSessions(source, { offset: 0, limit: 1, range: range }),
+      ).rejects.toThrow(RangeError);
+      await expect(
+        readSourceSession(source, "wanted", { offset: 0, limit: 1, range: range }),
+      ).rejects.toThrow(RangeError);
     }
   });
 });

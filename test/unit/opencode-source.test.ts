@@ -53,12 +53,10 @@ function database(
   }
 }
 
-const text = (sid: string, rid: number, tc: number, body: string): Part => ({
+const text = (at: Pick<Part, "sid" | "rid" | "tc">, body: string): Part => ({
   pdata: JSON.stringify({ type: "text", text: body }),
   role: "user",
-  tc,
-  sid,
-  rid,
+  ...at,
 });
 
 async function collect(source: Readonly<OpenCodeSource>): Promise<Message[]> {
@@ -451,7 +449,7 @@ describe("OpenCodeSource", () => {
   it("reads past one keyset window without repeating or dropping a part", async () => {
     database(
       Array.from({ length: 5002 }, (_, index) =>
-        text("s1", index + 1, 1000 + ((index + 1) >> 1), `part ${index}`),
+        text({ sid: "s1", rid: index + 1, tc: 1000 + ((index + 1) >> 1) }, `part ${index}`),
       ),
     );
 
@@ -465,8 +463,8 @@ describe("OpenCodeSource", () => {
 
   it("reads only the requested session", async () => {
     database([
-      text("other", 1, 1000, "not this one"),
-      text("wanted", 2, 1000, "only this session"),
+      text({ sid: "other", rid: 1, tc: 1000 }, "not this one"),
+      text({ sid: "wanted", rid: 2, tc: 1000 }, "only this session"),
     ]);
 
     const messages: Message[] = [];
@@ -486,9 +484,14 @@ describe("OpenCodeSource", () => {
     "keeps the whole session that reaches activeSince with $live of 9 parts",
     async ({ live, ended }) => {
       database([
-        ...Array.from({ length: ended }, (_, index) => text("ended", index + 1, 1, "ended")),
+        ...Array.from({ length: ended }, (_, index) =>
+          text({ sid: "ended", rid: index + 1, tc: 1 }, "ended"),
+        ),
         ...Array.from({ length: live }, (_, index) =>
-          text("live", ended + index + 1, index === live - 1 ? 2 : 1, `live ${index}`),
+          text(
+            { sid: "live", rid: ended + index + 1, tc: index === live - 1 ? 2 : 1 },
+            `live ${index}`,
+          ),
         ),
       ]);
 
@@ -502,7 +505,7 @@ describe("OpenCodeSource", () => {
   );
 
   it("reads nothing when no session reaches activeSince", async () => {
-    database([text("ended", 1, 1, "old")]);
+    database([text({ sid: "ended", rid: 1, tc: 1 }, "old")]);
 
     const messages: Message[] = [];
     for await (const message of new OpenCodeSource(dbPath).read({ activeSince: 2 })) {
@@ -516,9 +519,9 @@ describe("OpenCodeSource", () => {
     const tool = JSON.stringify({ type: "tool", callID: "c", tool: "read", state: {} });
     database(
       [
-        text("old", 1, 1000, "old session"),
-        text("middle", 2, 1500, "<system-reminder> injected"),
-        text("middle", 3, 1600, "fix the tool read"),
+        text({ sid: "old", rid: 1, tc: 1000 }, "old session"),
+        text({ sid: "middle", rid: 2, tc: 1500 }, "<system-reminder> injected"),
+        text({ sid: "middle", rid: 3, tc: 1600 }, "fix the tool read"),
         { pdata: tool, role: "assistant", tc: 1700, sid: "middle", rid: 4 },
         {
           pdata: JSON.stringify({ type: "step-start" }),
@@ -527,8 +530,8 @@ describe("OpenCodeSource", () => {
           sid: "middle",
           rid: 5,
         },
-        text("middle", 6, 1800, ""),
-        text("new", 7, 3000, "newest session"),
+        text({ sid: "middle", rid: 6, tc: 1800 }, ""),
+        text({ sid: "new", rid: 7, tc: 3000 }, "newest session"),
       ],
       [["middle", "/work/project"]],
     );

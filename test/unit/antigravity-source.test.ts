@@ -74,7 +74,14 @@ function reply(second: number, ...fields: readonly Field[]): Step {
   return { type: 15, payload: message([1, 15], [5, metadata(second)], [20, message(...fields)]) };
 }
 
-function tool(second: number, call: readonly number[], result?: string, status = 3): Step {
+/* A tool step's result text, if it has one, and its native status, 3 when done. */
+interface ToolOutcome {
+  readonly result?: string;
+  readonly status?: number;
+}
+
+function tool(second: number, call: readonly number[], outcome: ToolOutcome = {}): Step {
+  const { result, status = 3 } = outcome;
   const generic = result === undefined ? message() : message([2, message([1, result])]);
   const error = status === 7 ? [[31, message([2, "file does not exist"])] as const] : [];
   const payload = message([1, 132], [5, metadata(second, call)], [140, generic], ...error);
@@ -167,8 +174,8 @@ describe("Antigravity source", () => {
     conversation("c1", [
       userInput(0, "Why is CI red?"),
       reply(1, [3, "Check the file first."], [7, read1], [7, run], [12, 10]),
-      tool(2, read1, "line one"),
-      tool(3, run, "a.txt"),
+      tool(2, read1, { result: "line one" }),
+      tool(3, run, { result: "a.txt" }),
       reply(4, [1, "The test expects 81."], [8, "The test expects 81."], [12, 2]),
     ]);
     summaries([["c1", "Fix CI", ["file:///work/shop"]]]);
@@ -222,7 +229,11 @@ describe("Antigravity source", () => {
 
   it("keeps a failed tool step as an error result with the CLI's reason", async () => {
     const call = toolCall("call_1", "read_file", '{"Path":"/missing"}');
-    conversation("c1", [userInput(0, "Read it"), reply(1, [7, call]), tool(2, call, undefined, 7)]);
+    conversation("c1", [
+      userInput(0, "Read it"),
+      reply(1, [7, call]),
+      tool(2, call, { status: 7 }),
+    ]);
 
     const [, , result] = await read();
     expect(result?.blocks).toEqual([
@@ -238,7 +249,7 @@ describe("Antigravity source", () => {
 
   it("says a canceled tool step has no known outcome", async () => {
     const call = toolCall("call_1", "list_dir", "{}");
-    conversation("c1", [userInput(0, "List"), reply(1, [7, call]), tool(2, call, undefined, 6)]);
+    conversation("c1", [userInput(0, "List"), reply(1, [7, call]), tool(2, call, { status: 6 })]);
 
     const [, , result] = await read();
     expect(result?.blocks).toEqual([
@@ -350,11 +361,19 @@ describe("Antigravity source", () => {
 
   it("lists and pages sessions through the tool reader", async () => {
     const call = toolCall("call_1", "read_file", "{}");
-    conversation("c1", [userInput(0, "Why is CI red?"), reply(1, [7, call]), tool(2, call, "ok")]);
+    conversation("c1", [
+      userInput(0, "Why is CI red?"),
+      reply(1, [7, call]),
+      tool(2, call, { result: "ok" }),
+    ]);
     summaries([["c1", "Fix CI", ["file:///work/shop"]]]);
     const source = new AntigravitySource(directory);
 
-    const page = await listSourceSessions(source, 0, 10, { cwd: "/work" });
+    const page = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: { cwd: "/work" },
+    });
     expect(page.total).toBe(1);
     expect(page.sessions[0]).toMatchObject({
       id: "c1",
@@ -362,7 +381,7 @@ describe("Antigravity source", () => {
       cwd: "/work/shop",
       title: "Fix CI",
     });
-    const window = await readSourceSession(source, "c1", 1, 1);
+    const window = await readSourceSession(source, "c1", { offset: 1, limit: 1 });
     expect(window.total).toBe(3);
     expect(window.messages[0]?.blocks[0]).toMatchObject({
       type: "tool_call",
@@ -386,7 +405,7 @@ describe("Antigravity source", () => {
     const source = new AntigravitySource(directory);
     const first = await source.resume(path);
 
-    append(path, [reply(1, [7, call]), { ...tool(2, call, "ok"), status: 2 }]);
+    append(path, [reply(1, [7, call]), { ...tool(2, call, { result: "ok" }), status: 2 }]);
     const second = await source.resume(path, { position: first.position });
     append(path, [], { index: 2, status: 3 });
     const third = await source.resume(path, { position: second.position });

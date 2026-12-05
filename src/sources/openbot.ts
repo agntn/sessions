@@ -28,6 +28,12 @@ interface Agent {
 
 type Agents = Readonly<Record<string, Readonly<Agent>>>;
 
+/** Agents to name owners by and the one session to read, if any. */
+interface StreamScope {
+  readonly agents: Agents;
+  readonly sessionId: string | undefined;
+}
+
 /** Last row of a page, compared as a row value so equal ordinals never repeat or vanish. */
 interface Cursor {
   readonly sid: string;
@@ -315,7 +321,7 @@ export class OpenBotSource implements Source {
       const agents = agentsOf(db, known.has("projection_agents"));
       for (const stream of STREAMS) {
         if (stream.tables.every((table) => known.has(table)))
-          yield* this.stream(db, stream, agents, options?.sessionId);
+          yield* this.stream(db, stream, { agents, sessionId: options?.sessionId });
       }
     } finally {
       db.close();
@@ -325,9 +331,9 @@ export class OpenBotSource implements Source {
   private async *stream(
     db: Readonly<DatabaseSync>,
     stream: Readonly<Stream>,
-    agents: Agents,
-    sessionId: string | undefined,
+    scope: StreamScope,
   ): AsyncGenerator<Message> {
+    const { agents, sessionId } = scope;
     let cursor: Cursor | undefined;
     while (true) {
       const args = [

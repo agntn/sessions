@@ -186,9 +186,7 @@ it("returns the same references through MCP text and both registered extensions"
     readonly execute: (
       id: string,
       args: Parameters<typeof readSession>[0],
-      signal?: undefined,
-      onUpdate?: undefined,
-      ctx?: unknown,
+      ...host: readonly unknown[]
     ) => Promise<ToolResult<unknown>>;
   }
   const host = await loadPiExtension(piExtension);

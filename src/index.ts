@@ -23,6 +23,8 @@ export { listSourceSessions, readSourceSession, readSourceSessionTail } from "./
 export { lastSession, lastSessionPrompt } from "./last-session.ts";
 export type { LastSession, LastSessionOptions } from "./last-session.ts";
 export type {
+  ToolListOptions as SessionListOptions,
+  ToolReadOptions as SessionReadOptions,
   ToolTailOptions as SessionTailOptions,
   ToolSessionSummary as SessionSummary,
   ToolSummaryWindow as SessionSummaryWindow,

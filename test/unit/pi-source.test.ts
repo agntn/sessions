@@ -221,7 +221,10 @@ describe("PiSource", () => {
       `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
     );
 
-    const { sessions } = await listSourceSessions(new PiSource(directory), 0, 10);
+    const { sessions } = await listSourceSessions(new PiSource(directory), {
+      offset: 0,
+      limit: 10,
+    });
 
     expect(sessions.map((session) => [session.messageCount, session.snippet])).toEqual([
       [2, "fix the retry test"],

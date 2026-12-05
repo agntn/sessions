@@ -178,8 +178,12 @@ describe("public harness registry", () => {
     writeFileSync(join(recent, "same.jsonl"), claudeUser("new part", 2));
 
     const source = createSource("claude", { paths: [old, recent] });
-    const window = await listSourceSessions(source, 0, 10, {
-      since: Date.UTC(2026, 0, 1, 0, 0, 2),
+    const window = await listSourceSessions(source, {
+      offset: 0,
+      limit: 10,
+      range: {
+        since: Date.UTC(2026, 0, 1, 0, 0, 2),
+      },
     });
     expect(window.sessions.map((session) => session.messageCount)).toEqual([2]);
   });
