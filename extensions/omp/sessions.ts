@@ -1,13 +1,10 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { defineTool, sanitizeText } from "@agntn/tools";
+import { defineTool } from "@agntn/tools";
 import { registerOmpTools, type OmpRenderers } from "@agntn/tools/omp";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type * as SessionsTools from "../../src/tools.ts";
-
-/** Lines of an answer a collapsed row shows before it counts the rest. */
-const COLLAPSED_LINES = 10;
 
 const sourceModulePath = fileURLToPath(new URL("../../src/tools.ts", import.meta.url));
 
@@ -152,29 +149,6 @@ function readParams<T extends Readonly<PlaceholderReadParams>>(params: T): T {
 
 type Args = Readonly<Record<string, unknown>>;
 
-/** The part of a result the row draws. */
-type Answer = Readonly<{ content: readonly unknown[] }>;
-
-/**
- * The answer as the row shows it: the adapter's own result line is only a status and a badge.
- * Transcripts carry terminal output, so escapes go before the text reaches the screen.
- *
- * @param result - What the tool returned.
- * @param expanded - Whether the host shows the whole row.
- * @returns {string} Every line, or the first few and how many wait behind them.
- */
-function answerLines(result: Answer, expanded: boolean): string {
-  const lines = result.content.flatMap((part) => {
-    const { text } = part as { text?: unknown };
-    return typeof text === "string" ? sanitizeText(text).split("\n") : [];
-  });
-  if (expanded || lines.length <= COLLAPSED_LINES) return lines.join("\n");
-  const hidden = lines.length - COLLAPSED_LINES;
-  return [...lines.slice(0, COLLAPSED_LINES), `... ${hidden} more lines, expand to see them`].join(
-    "\n",
-  );
-}
-
 /**
  * The harnesses a listing asked for, as the call line names them.
  *
@@ -187,10 +161,11 @@ function harnessLabel(args: Args): string {
   return Array.isArray(sources) ? sources.map(String).join(", ") : "all";
 }
 
-const describeCall: Record<string, (args: Args) => string> = {
-  sessions_sources: () => "all",
-  sessions_list: harnessLabel,
-  sessions_read: (args) => `${harnessLabel(args)}:${String(args["sessionId"])}`,
+/** Call lines that name the harness and session; the adapter draws the answer under them. */
+const renderers: Record<string, OmpRenderers> = {
+  sessions_sources: { describeCall: () => "all" },
+  sessions_list: { describeCall: harnessLabel },
+  sessions_read: { describeCall: (args) => `${harnessLabel(args)}:${String(args["sessionId"])}` },
 };
 
 /**
@@ -213,18 +188,5 @@ export default async function sessionsExtension(pi: ExtensionAPI): Promise<void>
       execute: (params, context) => read.execute(readParams(params), context),
     }),
   ];
-  const { Text } = pi.pi;
-  const renderers = Object.fromEntries(
-    Object.entries(describeCall).map(([name, describe]): [string, OmpRenderers] => [
-      name,
-      {
-        describeCall: describe,
-        renderResult(result, { expanded, isPartial }, theme) {
-          if (isPartial) return new Text(theme.fg("muted", "Reading sessions…"), 0, 0);
-          return new Text(answerLines(result, expanded), 0, 0);
-        },
-      },
-    ]),
-  );
-  registerOmpTools(pi, tools, { Text, renderers });
+  registerOmpTools(pi, tools, { renderers });
 }

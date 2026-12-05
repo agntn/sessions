@@ -20,15 +20,6 @@ vi.mock("@oh-my-pi/pi-coding-agent/tui", () => {
   throw new Error("The OMP host does not inject the TUI barrel");
 });
 
-/** Stands in for the host `Text`, keeping the drawn line for the assertion. */
-class CapturedText {
-  readonly text: string;
-
-  constructor(text: string) {
-    this.text = text;
-  }
-}
-
 /** Writes its styling calls into the output, so a test sees what went where. */
 const theme = {
   fg: (color: string, text: string) => `${color}(${text})`,
@@ -44,7 +35,7 @@ async function registerExtension() {
   let label: string | undefined;
   const api = {
     typebox: { Type: { Unsafe: (schema: unknown) => schema } },
-    pi: { Text: CapturedText },
+    pi: {},
     setLabel(value: string) {
       label = value;
     },
@@ -56,6 +47,15 @@ async function registerExtension() {
   // SAFETY: the test host implements every capability the extension uses during registration.
   await sessionsExtension(api as unknown as ExtensionAPI);
   return { label, tools };
+}
+
+/**
+ * The rows a renderer draws at a roomy width.
+ * @param drawn - What `renderCall` or `renderResult` returned.
+ * @returns {string[]} One string per row.
+ */
+function rowsOf(drawn: unknown): string[] {
+  return (drawn as { render: (width: number) => string[] }).render(200);
 }
 
 function requireTool(tools: Readonly<Map<string, ToolDefinition>>, name: string): ToolDefinition {
@@ -192,31 +192,35 @@ describe("OMP extension", () => {
     );
   });
 
-  /** The adapter's own result line is a status and a badge, which hides the answer for good. */
-  it("shows the answer in the result row, a long one cut until it's expanded", async () => {
-    const tool = requireTool((await registerExtension()).tools, "sessions_list");
-    const result = {
-      content: [
-        { type: "text", text: Array.from({ length: 12 }, (_, i) => `row ${i}`).join("\n") },
-      ],
-    };
-    const { renderResult } = tool;
+  /** OMP 19.2 injects no `Text`, so every row has to draw without it. */
+  it("draws a cut answer under the status line until it's expanded", async () => {
+    const { renderResult } = requireTool((await registerExtension()).tools, "sessions_list");
     if (!renderResult) throw new Error("sessions_list draws no result row");
+    const result = {
+      content: [{ type: "text", text: Array.from({ length: 6 }, (_, i) => `row ${i}`).join("\n") }],
+    };
     const draw = (expanded: boolean) =>
-      (
-        renderResult(
-          result as never,
-          { expanded, isPartial: false },
-          theme,
-          {},
-        ) as unknown as CapturedText
-      ).text;
+      rowsOf(renderResult(result as never, { expanded, isPartial: false }, theme, {}));
 
-    expect(draw(false).split("\n")).toEqual([
-      ...Array.from({ length: 10 }, (_, i) => `row ${i}`),
-      "... 2 more lines, expand to see them",
+    expect(draw(false)).toEqual([
+      "success(status.done) accent(List Sessions) accent(format.bracketLeftreadformat.bracketRight)",
+      ...Array.from({ length: 4 }, (_, i) => `toolOutput(row ${i})`),
+      "dim(… 2 more lines)",
     ]);
-    expect(draw(true).split("\n")).toHaveLength(12);
+    expect(draw(true)).toHaveLength(7);
+  });
+
+  it("draws a pending read without the host Text", async () => {
+    const { renderResult } = requireTool((await registerExtension()).tools, "sessions_read");
+    if (!renderResult) throw new Error("sessions_read draws no result row");
+    const drawn = renderResult(
+      { content: [] } as never,
+      { expanded: false, isPartial: true },
+      theme,
+      {},
+    );
+
+    expect(rowsOf(drawn)).toEqual(["muted(status.pending) accent(Read Session)"]);
   });
 
   it("strips terminal escapes a transcript carries before the row draws them", async () => {
@@ -225,7 +229,7 @@ describe("OMP extension", () => {
     const result = { content: [{ type: "text", text: "\u001B[2J\u001B]0;owned\u0007ls\nok" }] };
     const drawn = renderResult(result as never, { expanded: true, isPartial: false }, theme, {});
 
-    expect((drawn as unknown as CapturedText).text).toBe("ls\nok");
+    expect(rowsOf(drawn).slice(1)).toEqual(["toolOutput(ls)", "toolOutput(ok)"]);
   });
 
   it("loads the definitions through literal specifiers the host can rewrite", () => {
