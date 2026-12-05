@@ -1,21 +1,37 @@
-import type { Message, Usage } from "../core/types.ts";
+import type { Message, Usage, UsageCache } from "../core/types.ts";
+import { type FlatCounts, usageFrom } from "./parsing.ts";
+
+/** A count the hold only reads, nested `cache` included. */
+type CountView = Readonly<Omit<Usage, "cache">> & { readonly cache?: Readonly<UsageCache> };
 
 /** What the hold reads of a message: whether it is a reply, and what it already counts. */
-type Held = Readonly<Pick<Message, "role">> & { readonly usage?: Readonly<Usage> };
+type Held = Readonly<Pick<Message, "role">> & { readonly usage?: CountView };
+
+/**
+ * A count as plain numbers.
+ * @param usage - The count.
+ * @returns {FlatCounts} Its numbers, zero where a field is absent.
+ */
+function flat(usage: CountView): FlatCounts {
+  const { input, output, cache, reasoning = 0 } = usage;
+  return { input, output, read: cache?.read ?? 0, write: cache?.write ?? 0, reasoning };
+}
 
 /**
  * Two counts as one, for a reply that answers for more than one request.
  * @param left - What the reply already counts.
  * @param right - The request it takes on.
- * @returns {Usage} The sum. An optional field stays out while both lack it.
+ * @returns {Usage | undefined} The sum.
  */
-function added(left: Readonly<Usage>, right: Readonly<Usage>): Usage {
-  const sum: Usage = { input: left.input + right.input, output: left.output + right.output };
-  for (const key of ["cacheRead", "cacheWrite", "reasoning"] as const) {
-    const count = (left[key] ?? 0) + (right[key] ?? 0);
-    if (count) sum[key] = count;
-  }
-  return sum;
+function added(left: CountView, right: CountView): Usage | undefined {
+  const [a, b] = [flat(left), flat(right)];
+  return usageFrom({
+    input: a.input + b.input,
+    output: a.output + b.output,
+    read: a.read + b.read,
+    write: a.write + b.write,
+    reasoning: a.reasoning + b.reasoning,
+  });
 }
 
 /**
@@ -48,10 +64,12 @@ export class ReplyHold<T extends Held> {
    * Adds a request's tokens to the held reply. With nothing held there is nowhere to put them.
    * @param usage - The request's tokens, if it counted any.
    */
-  count(usage: Readonly<Usage> | undefined): void {
+  count(usage: CountView | undefined): void {
     const reply = this.#reply;
     if (!usage || !reply) return;
-    Object.assign(reply, { usage: reply.usage ? added(reply.usage, usage) : { ...usage } });
+    Object.assign(reply, {
+      usage: reply.usage ? added(reply.usage, usage) : added(usage, { input: 0, output: 0 }),
+    });
   }
 
   /**

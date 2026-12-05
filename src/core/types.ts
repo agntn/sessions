@@ -46,10 +46,16 @@ export interface Usage {
   input: number;
   /** Reply tokens, reasoning included. */
   output: number;
-  cacheRead?: number;
-  cacheWrite?: number;
+  /** Prompt tokens read from the cache and written into it. Absent when both are zero. */
+  cache?: UsageCache;
   /** The part of `output` spent reasoning, where the harness counts it apart. */
   reasoning?: number;
+}
+
+/** The cached side of a request's prompt. A side left at zero stays out. */
+export interface UsageCache {
+  read?: number;
+  write?: number;
 }
 
 /** A normalized message read from a native harness session. */

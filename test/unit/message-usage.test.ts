@@ -62,7 +62,7 @@ const piTranscript = [
 
 const piUsages = [
   ["user", undefined],
-  ["assistant", { input: 10, output: 5, cacheRead: 100, cacheWrite: 20, reasoning: 3 }],
+  ["assistant", { input: 10, output: 5, cache: { read: 100, write: 20 }, reasoning: 3 }],
   ["assistant", undefined],
   ["assistant", { input: 1, output: 2 }],
 ];
@@ -121,7 +121,7 @@ describe("message usage", () => {
 
     expect(await read("claude")).toEqual([
       ["user", undefined],
-      ["assistant", { input: 7, output: 12, cacheRead: 50, cacheWrite: 30, reasoning: 4 }],
+      ["assistant", { input: 7, output: 12, cache: { read: 50, write: 30 }, reasoning: 4 }],
       ["assistant", undefined],
       ["assistant", { input: 1, output: 2 }],
       ["assistant", { input: 3, output: 4 }],
@@ -171,9 +171,9 @@ describe("message usage", () => {
 
     expect(await read("codex")).toEqual([
       ["assistant", undefined],
-      ["assistant", { input: 40, output: 10, cacheRead: 60, reasoning: 4 }],
+      ["assistant", { input: 40, output: 10, cache: { read: 60 }, reasoning: 4 }],
       ["tool", undefined],
-      ["assistant", { input: 20, output: 5, cacheRead: 20, cacheWrite: 10 }],
+      ["assistant", { input: 20, output: 5, cache: { read: 20, write: 10 } }],
     ]);
   });
 
@@ -238,7 +238,7 @@ describe("message usage", () => {
 
     expect(await read("gemini")).toEqual([
       ["user", undefined],
-      ["assistant", { input: 63, output: 15, cacheRead: 40, reasoning: 5 }],
+      ["assistant", { input: 63, output: 15, cache: { read: 40 }, reasoning: 5 }],
     ]);
   });
 
@@ -272,7 +272,7 @@ describe("message usage", () => {
 
     expect(await read("opencode", path)).toEqual([
       ["user", undefined],
-      ["assistant", { input: 10, output: 7, cacheRead: 30, cacheWrite: 4, reasoning: 2 }],
+      ["assistant", { input: 10, output: 7, cache: { read: 30, write: 4 }, reasoning: 2 }],
       ["assistant", undefined],
       ["assistant", undefined],
     ]);

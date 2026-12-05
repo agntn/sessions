@@ -19,6 +19,7 @@ export type {
   SourceSummaryWindow,
   SessionTimeRange,
   Usage,
+  UsageCache,
 } from "./core/types.ts";
 export { listSourceSessions, readSourceSession, readSourceSessionTail } from "./tool-reader.ts";
 export { lastSession, lastSessionPrompt } from "./last-session.ts";

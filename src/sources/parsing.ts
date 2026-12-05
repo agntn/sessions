@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { pipeline, type Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { createZstdDecompress } from "node:zlib";
-import type { Message, Usage } from "../core/types.ts";
+import type { Message, Usage, UsageCache } from "../core/types.ts";
 
 /**
  * Parses untrusted JSON without leaking `any` into adapter code.
@@ -75,6 +75,27 @@ function tokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+/** A request's counts as plain numbers, cache sides apart. */
+export interface FlatCounts {
+  readonly input: number;
+  readonly output: number;
+  readonly read: number;
+  readonly write: number;
+  readonly reasoning: number;
+}
+
+/**
+ * The one place a {@link Usage} takes its shape: zero sides and zero reasoning stay out.
+ * @param counts - Plain counts.
+ * @returns {Usage | undefined} The usage, or nothing when the request spent nothing.
+ */
+export function usageFrom(counts: FlatCounts): Usage | undefined {
+  const { input, output, read, write, reasoning } = counts;
+  if (input + output + read + write === 0) return undefined;
+  const cache: UsageCache = { ...(read && { read }), ...(write && { write }) };
+  return { input, output, ...((read || write) && { cache }), ...(reasoning && { reasoning }) };
+}
+
 /**
  * A reply's usage. A request that counted nothing, say an aborted one, gets none.
  *
@@ -89,13 +110,14 @@ export function usageOf(
   const input = tokenCount(counts.input);
   const output = tokenCount(counts.output);
   if (role !== "assistant" || input === undefined || output === undefined) return {};
-  const usage: Usage = { input, output };
-  for (const key of ["cacheRead", "cacheWrite", "reasoning"] as const) {
-    const count = tokenCount(counts[key]);
-    if (count) usage[key] = count;
-  }
-  const spent = input + output + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-  return spent > 0 ? { usage } : {};
+  const usage = usageFrom({
+    input,
+    output,
+    read: tokenCount(counts.cacheRead) ?? 0,
+    write: tokenCount(counts.cacheWrite) ?? 0,
+    reasoning: tokenCount(counts.reasoning) ?? 0,
+  });
+  return usage ? { usage } : {};
 }
 
 /**
