@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { pipeline, type Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { createZstdDecompress } from "node:zlib";
-import type { Message } from "../core/types.ts";
+import type { Message, Usage, UsageCache } from "../core/types.ts";
 
 /**
  * Parses untrusted JSON without leaking `any` into adapter code.
@@ -55,6 +55,69 @@ export function modelOf(
   return {
     model: typeof provider === "string" && provider.trim() ? { id, provider } : { id },
   };
+}
+
+/** Native token counts, already split the way {@link Usage} splits them. */
+export interface UsageCounts {
+  readonly input: unknown;
+  readonly output: unknown;
+  readonly cacheRead?: unknown;
+  readonly cacheWrite?: unknown;
+  readonly reasoning?: unknown;
+}
+
+/**
+ * A count a harness wrote, if it is one.
+ * @param value - Untrusted native value.
+ * @returns {number | undefined} A non-negative safe integer, or nothing.
+ */
+export function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** A request's counts as plain numbers, cache sides apart. */
+export interface FlatCounts {
+  readonly input: number;
+  readonly output: number;
+  readonly read: number;
+  readonly write: number;
+  readonly reasoning: number;
+}
+
+/**
+ * The one place a {@link Usage} takes its shape: zero sides and zero reasoning stay out.
+ * @param counts - Plain counts.
+ * @returns {Usage | undefined} The usage, or nothing when the request spent nothing.
+ */
+export function usageFrom(counts: FlatCounts): Usage | undefined {
+  const { input, output, read, write, reasoning } = counts;
+  if (input + output + read + write === 0) return undefined;
+  const cache: UsageCache = { ...(read && { read }), ...(write && { write }) };
+  return { input, output, ...((read || write) && { cache }), ...(reasoning && { reasoning }) };
+}
+
+/**
+ * A reply's usage. A request that counted nothing, say an aborted one, gets none.
+ *
+ * @param role - Normalized role of the message.
+ * @param counts - Native counts.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+export function usageOf(
+  role: Message["role"],
+  counts: Readonly<UsageCounts>,
+): Pick<Message, "usage"> {
+  const input = tokenCount(counts.input);
+  const output = tokenCount(counts.output);
+  if (role !== "assistant" || input === undefined || output === undefined) return {};
+  const usage = usageFrom({
+    input,
+    output,
+    read: tokenCount(counts.cacheRead) ?? 0,
+    write: tokenCount(counts.cacheWrite) ?? 0,
+    reasoning: tokenCount(counts.reasoning) ?? 0,
+  });
+  return usage ? { usage } : {};
 }
 
 /**

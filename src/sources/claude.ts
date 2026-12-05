@@ -14,10 +14,11 @@ import type {
   SourceFileRead,
   SourceReadOptions,
   SourceResumeOptions,
+  Usage,
 } from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { listedFiles, fileName } from "./files.ts";
-import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 interface SessionFile {
@@ -308,6 +309,39 @@ function replyModel(role: Message["role"], model: unknown): Pick<Message, "model
   return model === "<synthetic>" ? {} : modelOf(role, { id: model });
 }
 
+/**
+ * A reply's `message.usage`. Claude's `input_tokens` already leave the cache out.
+ * @param usage - Native `message.usage`.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+function replyUsage(usage: unknown): Pick<Message, "usage"> {
+  if (!isRecord(usage)) return {};
+  const details = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : {};
+  return usageOf("assistant", {
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cacheRead: usage.cache_read_input_tokens,
+    cacheWrite: usage.cache_creation_input_tokens,
+    reasoning: details.thinking_tokens,
+  });
+}
+
+/**
+ * A reply line's usage, unless an earlier line of the same reply already counted it.
+ * @param entry - Native line.
+ * @param counted - Id of the reply counted last.
+ * @returns {{ id?: string; usage: Usage } | undefined} The reply's id and usage, or nothing.
+ */
+function freshUsage(
+  entry: Readonly<Record<string, unknown>>,
+  counted: string | undefined,
+): { readonly id?: string; readonly usage: Usage } | undefined {
+  if (nativeRole(entry.type) !== "assistant" || !isRecord(entry.message)) return undefined;
+  const id = scalarText(entry.message.id);
+  const { usage } = replyUsage(entry.message.usage);
+  return usage && (id === undefined || id !== counted) ? { id, usage } : undefined;
+}
+
 function nativeRole(type: unknown): Message["role"] | undefined {
   if (type === "assistant") return "assistant";
   if (type === "user" || type === "human") return "user";
@@ -375,11 +409,18 @@ export class ClaudeSource implements Source {
   ): LineState {
     const sessionId = sessionIdFromPath(file.path);
     let cwd = savedText(state, "cwd");
-    const take = (line: string): Message | undefined => {
+    /** Every block of a reply gets its own line, all with the same usage, so one counts. */
+    let counted = savedText(state, "counted");
+    const take = (line: string): Message[] => {
       const entry = parseJsonRecord(line);
-      if (!entry) return undefined;
+      if (!entry) return [];
       cwd = scalarText(entry.cwd) || cwd;
       const message = this.messageFromEntry(entry, { sessionId, mtime: file.mtime, cwd });
+      const fresh = freshUsage(entry, counted);
+      if (message && fresh) {
+        counted = fresh.id;
+        message.usage = fresh.usage;
+      }
       onRecord?.({
         source: this.name,
         sessionId,
@@ -387,17 +428,14 @@ export class ClaudeSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
-      return message;
+      return message ? [message] : [];
     };
-    return { take, save: () => (cwd ? { cwd } : {}) };
+    return { take, save: () => ({ ...(cwd && { cwd }), ...(counted && { counted }) }) };
   }
 
   private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
     const lines = this.lines(file, { onRecord });
-    for await (const line of jsonlLines(file.path)) {
-      const message = lines.take(line);
-      if (message) yield message;
-    }
+    for await (const line of jsonlLines(file.path)) yield* lines.take(line);
   }
 
   async resume(path: string, options?: SourceResumeOptions): Promise<SourceFileRead> {

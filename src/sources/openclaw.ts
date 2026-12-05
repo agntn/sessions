@@ -15,6 +15,7 @@ import type {
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { piUsage } from "./pi.ts";
 import { type LineState, resumeLines, savedText } from "./resume.ts";
 
 type RecordHook = SourceReadOptions["onRecord"];
@@ -296,6 +297,7 @@ export class OpenClawSource implements Source {
         author: role === "user" ? authorFromContext(context) : undefined,
         channel: channelFromContext(nextSessionContext),
         ...modelOf(role, { id: entry.message.model, provider: entry.message.provider }),
+        ...piUsage(role, entry.message.usage),
       },
     };
   }
@@ -333,9 +335,9 @@ export class OpenClawSource implements Source {
       const { message } = normalized;
       return cwd ? { ...message, context: { ...message.context, cwd } } : message;
     };
-    const take = (line: string): Message | undefined => {
+    const take = (line: string): Message[] => {
       const entry = parseJsonRecord(line);
-      if (!entry) return undefined;
+      if (!entry) return [];
       const message = parse(entry);
       onRecord?.({
         source: this.name,
@@ -344,17 +346,14 @@ export class OpenClawSource implements Source {
         raw: entry,
         ...(message && { message }),
       });
-      return message;
+      return message ? [message] : [];
     };
     return { take, save: () => ({ sessionTimestamp, cwd, sessionContext }) };
   }
 
   private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {
     const lines = this.lines(file, { onRecord });
-    for await (const line of jsonlLines(file.path)) {
-      const message = lines.take(line);
-      if (message) yield message;
-    }
+    for await (const line of jsonlLines(file.path)) yield* lines.take(line);
   }
 
   /**
