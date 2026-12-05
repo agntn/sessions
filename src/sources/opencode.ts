@@ -46,20 +46,20 @@ interface PartRow {
 
 /** Hands an OpenCode message's tokens to the first of its parts that makes a message. */
 interface FirstParts {
-  readonly claim: (sessionId: string, messageId: string) => boolean;
+  readonly claim: (messageId: string) => boolean;
 }
 
 /**
- * Parts of one message sit together within a session, so the last message seen per session
- * is enough to spot the next one's first part.
+ * Pages run by part time, and parts of two replies can interleave, so every claimed id
+ * stays remembered for the whole read.
  * @returns {FirstParts} A fresh tracker for one read.
  */
 function firstParts(): FirstParts {
-  const last = new Map<string, string>();
+  const claimed = new Set<string>();
   return {
-    claim: (sessionId, messageId) => {
-      if (last.get(sessionId) === messageId) return false;
-      last.set(sessionId, messageId);
+    claim: (messageId) => {
+      if (claimed.has(messageId)) return false;
+      claimed.add(messageId);
       return true;
     },
   };
@@ -400,7 +400,7 @@ export class OpenCodeSource implements Source {
       if (!reached.keeps(row.sid)) continue;
       const message = this.messageFromRow(row);
       if (!message) continue;
-      if (message.role === "assistant" && first.claim(row.sid, row.mid)) {
+      if (message.role === "assistant" && first.claim(row.mid)) {
         Object.assign(message, openCodeUsage(row.tokens));
       }
       yield message;

@@ -242,7 +242,7 @@ describe("message usage", () => {
     ]);
   });
 
-  it("puts an OpenCode message's tokens on its first part, reasoning inside output", async () => {
+  it("puts an OpenCode message's tokens on its first part only, reasoning inside output", async () => {
     const path = join(directory, "opencode.db");
     const db = new DatabaseSync(path);
     db.exec(`
@@ -256,11 +256,12 @@ describe("message usage", () => {
       ["m1", { role: "user" }],
       ["m2", { role: "assistant", tokens }],
       ["m3", { role: "assistant", tokens: zero }],
+      ["m4", { role: "assistant", tokens: { input: 1, output: 1 } }],
     ];
     for (const [id, data] of messages) {
       db.prepare("INSERT INTO message VALUES (?, ?)").run(id, JSON.stringify(data));
     }
-    for (const [index, id] of ["m1", "m2", "m2", "m3"].entries()) {
+    for (const [index, id] of ["m1", "m2", "m4", "m2", "m3"].entries()) {
       db.prepare("INSERT INTO part VALUES (?, ?, ?, ?)").run(
         "fixture",
         id,
@@ -273,6 +274,7 @@ describe("message usage", () => {
     expect(await read("opencode", path)).toEqual([
       ["user", undefined],
       ["assistant", { input: 10, output: 7, cache: { read: 30, write: 4 }, reasoning: 2 }],
+      ["assistant", { input: 1, output: 1 }],
       ["assistant", undefined],
       ["assistant", undefined],
     ]);
