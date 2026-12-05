@@ -280,7 +280,7 @@ describe("message usage", () => {
     ]);
   });
 
-  it("puts an OpenCode message's tokens on its first part only, reasoning inside output", async () => {
+  it("puts an OpenCode message's tokens on its first part only, reasoning inside output once", async () => {
     const path = join(directory, "opencode.db");
     const db = new DatabaseSync(path);
     db.exec(`
@@ -288,18 +288,28 @@ describe("message usage", () => {
       CREATE TABLE message (id TEXT PRIMARY KEY, data TEXT);
       CREATE TABLE part (session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
     `);
-    const tokens = { input: 10, output: 5, reasoning: 2, cache: { read: 30, write: 4 } };
+    const tokens = { input: 10, output: 5, reasoning: 2, total: 51, cache: { read: 30, write: 4 } };
+    const inside = {
+      input: 100,
+      output: 10,
+      reasoning: 4,
+      total: 110,
+      cache: { read: 0, write: 0 },
+    };
+    const apart = { input: 100, output: 3, reasoning: 4, cache: { read: 0, write: 0 } };
     const zero = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
     const messages: Array<[string, object]> = [
       ["m1", { role: "user" }],
       ["m2", { role: "assistant", tokens }],
       ["m3", { role: "assistant", tokens: zero }],
       ["m4", { role: "assistant", tokens: { input: 1, output: 1 } }],
+      ["m5", { role: "assistant", tokens: inside }],
+      ["m6", { role: "assistant", tokens: apart }],
     ];
     for (const [id, data] of messages) {
       db.prepare("INSERT INTO message VALUES (?, ?)").run(id, JSON.stringify(data));
     }
-    for (const [index, id] of ["m1", "m2", "m4", "m2", "m3"].entries()) {
+    for (const [index, id] of ["m1", "m2", "m4", "m2", "m3", "m5", "m6"].entries()) {
       db.prepare("INSERT INTO part VALUES (?, ?, ?, ?)").run(
         "fixture",
         id,
@@ -315,6 +325,8 @@ describe("message usage", () => {
       ["assistant", { input: 1, output: 1 }],
       ["assistant", undefined],
       ["assistant", undefined],
+      ["assistant", { input: 100, output: 10, reasoning: 4 }],
+      ["assistant", { input: 100, output: 7, reasoning: 4 }],
     ]);
   });
 });

@@ -66,21 +66,43 @@ function firstParts(): FirstParts {
 }
 
 /**
- * A reply's `tokens`. OpenCode keeps the cache out of `input` and reasoning out of `output`.
+ * Whether a reply's `output` leaves reasoning out. OpenCode stores the provider's count as is:
+ * the AI SDK contract puts reasoning inside it, and some providers keep it apart anyway.
+ * A `total` that only adds up with reasoning on top, or an `output` smaller than the
+ * reasoning, gives the second kind away. Without either sign the contract holds.
+ * @param counts - Native counts, cache sides already read.
+ * @returns {boolean} Whether reasoning has to be added to `output`.
+ */
+function reasoningApart(counts: Readonly<Record<string, number | undefined>>): boolean {
+  const { input = 0, output = 0, reasoning = 0, read = 0, write = 0, total } = counts;
+  if (reasoning === 0) return false;
+  if (total === undefined) return output < reasoning;
+  return total === input + output + reasoning + read + write;
+}
+
+/**
+ * A reply's `tokens`. OpenCode keeps the cache out of `input`.
  * @param tokens - Native `message.tokens`, as JSON text.
  * @returns {Pick<Message, "usage">} `usage`, or nothing.
  */
 function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
-  const counts = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
-  if (!counts) return {};
-  const { input, reasoning } = counts;
-  const cache = isRecord(counts.cache) ? counts.cache : {};
-  const output = tokenCount(counts.output);
+  const native = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
+  if (!native) return {};
+  const cache = isRecord(native.cache) ? native.cache : {};
+  const counts = {
+    input: tokenCount(native.input),
+    output: tokenCount(native.output),
+    reasoning: tokenCount(native.reasoning),
+    read: tokenCount(cache.read),
+    write: tokenCount(cache.write),
+    total: tokenCount(native.total),
+  };
+  const { output, reasoning = 0 } = counts;
   return usageOf("assistant", {
-    input,
-    output: output === undefined ? undefined : output + (tokenCount(reasoning) ?? 0),
-    cacheRead: cache.read,
-    cacheWrite: cache.write,
+    input: counts.input,
+    output: output !== undefined && reasoningApart(counts) ? output + reasoning : output,
+    cacheRead: counts.read,
+    cacheWrite: counts.write,
     reasoning,
   });
 }
