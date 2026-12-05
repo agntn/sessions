@@ -25,8 +25,10 @@ const START: FilePosition = { offset: 0, guard: "" };
 
 /** One file read's parser, from line to line and from read to read. */
 export interface LineState {
-  /** Parses one complete line into the message it makes, if any. */
-  readonly take: (line: string) => Message | undefined;
+  /** Parses one complete line into the messages it lets out. */
+  readonly take: (line: string) => readonly Message[];
+  /** Lets out whatever the parser still holds once the lines run out. */
+  readonly end?: () => readonly Message[];
   /** Plain JSON the next read starts from. */
   readonly save: () => unknown;
 }
@@ -213,10 +215,8 @@ async function readLines(
 ): Promise<{ held: boolean; read: Omit<SourceFileRead, "restarted"> }> {
   const lines = new FileLines(path, position);
   const messages: Message[] = [];
-  for await (const line of lines.lines()) {
-    const message = state.take(line);
-    if (message) messages.push(message);
-  }
+  for await (const line of lines.lines()) messages.push(...state.take(line));
+  messages.push(...(state.end?.() ?? []));
   const next = encodePosition({ ...lines.end(), state: state.save() });
   return { held: lines.held, read: { messages, position: next } };
 }

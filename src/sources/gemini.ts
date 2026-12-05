@@ -15,7 +15,14 @@ import type {
   SourceResumeOptions,
 } from "../core/types.ts";
 import { listedFiles, fileName } from "./files.ts";
-import { isRecord, parseJson, parseJsonRecord, scalarText } from "./parsing.ts";
+import {
+  isRecord,
+  parseJson,
+  parseJsonRecord,
+  scalarText,
+  tokenCount,
+  usageOf,
+} from "./parsing.ts";
 import { resumeItems } from "./resume.ts";
 
 interface ChatFile {
@@ -447,6 +454,27 @@ interface ChatRead {
   readonly onRecord?: SourceReadOptions["onRecord"];
 }
 
+/**
+ * A reply's `tokens`, straight from Gemini's usage metadata. The prompt count holds the
+ * cached part and thoughts sit next to the output. Gemini's own `total` leaves `tool` out,
+ * and so does this.
+ * @param role - Normalized role of the message.
+ * @param tokens - Native `tokens`.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+function geminiUsage(role: Message["role"], tokens: unknown): Pick<Message, "usage"> {
+  if (!isRecord(tokens)) return {};
+  const { cached, thoughts } = tokens;
+  const input = tokenCount(tokens.input);
+  const output = tokenCount(tokens.output);
+  return usageOf(role, {
+    input: input === undefined ? undefined : Math.max(0, input - (tokenCount(cached) ?? 0)),
+    output: output === undefined ? undefined : output + (tokenCount(thoughts) ?? 0),
+    cacheRead: cached,
+    reasoning: thoughts,
+  });
+}
+
 function nativeRole(type: unknown): Message["role"] | undefined {
   if (type === "user") return "user";
   if (type === "gemini") return "assistant";
@@ -491,6 +519,7 @@ export class GeminiSource implements Source {
       blocks,
       channel: this.channel,
       author: role === "user" ? this.user : { platform: "cli", name: "gemini", isBot: true },
+      ...geminiUsage(role, entry.tokens),
       ...(file.cwd ? { context: { cwd: file.cwd } } : {}),
     };
   }

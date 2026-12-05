@@ -15,7 +15,7 @@ import type {
   SourceReadOptions,
   SourceSummaryWindow,
 } from "../core/types.ts";
-import { isRecord, modelOf, parseJsonRecord, scalarText } from "./parsing.ts";
+import { isRecord, modelOf, parseJsonRecord, scalarText, tokenCount, usageOf } from "./parsing.ts";
 
 // Large window keeps keyset pagination bounded without truncating native payloads.
 const WINDOW = 5000;
@@ -38,6 +38,73 @@ interface PartRow {
   readonly cwd?: unknown;
   readonly model?: unknown;
   readonly provider?: unknown;
+  /** The OpenCode message the part belongs to. */
+  readonly mid: string;
+  /** That message's `tokens`, as JSON text. */
+  readonly tokens?: unknown;
+}
+
+/** Hands an OpenCode message's tokens to the first of its parts that makes a message. */
+interface FirstParts {
+  readonly claim: (messageId: string) => boolean;
+}
+
+/**
+ * Pages run by part time, and parts of two replies can interleave, so every claimed id
+ * stays remembered for the whole read.
+ * @returns {FirstParts} A fresh tracker for one read.
+ */
+function firstParts(): FirstParts {
+  const claimed = new Set<string>();
+  return {
+    claim: (messageId) => {
+      if (claimed.has(messageId)) return false;
+      claimed.add(messageId);
+      return true;
+    },
+  };
+}
+
+/**
+ * Whether a reply's `output` leaves reasoning out. OpenCode stores the provider's count as is:
+ * the AI SDK contract puts reasoning inside it, and some providers keep it apart anyway.
+ * A `total` that only adds up with reasoning on top, or an `output` smaller than the
+ * reasoning, gives the second kind away. Without either sign the contract holds.
+ * @param counts - Native counts, cache sides already read.
+ * @returns {boolean} Whether reasoning has to be added to `output`.
+ */
+function reasoningApart(counts: Readonly<Record<string, number | undefined>>): boolean {
+  const { input = 0, output = 0, reasoning = 0, read = 0, write = 0, total } = counts;
+  if (reasoning === 0) return false;
+  if (total === undefined) return output < reasoning;
+  return total === input + output + reasoning + read + write;
+}
+
+/**
+ * A reply's `tokens`. OpenCode keeps the cache out of `input`.
+ * @param tokens - Native `message.tokens`, as JSON text.
+ * @returns {Pick<Message, "usage">} `usage`, or nothing.
+ */
+function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
+  const native = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
+  if (!native) return {};
+  const cache = isRecord(native.cache) ? native.cache : {};
+  const counts = {
+    input: tokenCount(native.input),
+    output: tokenCount(native.output),
+    reasoning: tokenCount(native.reasoning),
+    read: tokenCount(cache.read),
+    write: tokenCount(cache.write),
+    total: tokenCount(native.total),
+  };
+  const { output, reasoning = 0 } = counts;
+  return usageOf("assistant", {
+    input: counts.input,
+    output: output !== undefined && reasoningApart(counts) ? output + reasoning : output,
+    cacheRead: counts.read,
+    cacheWrite: counts.write,
+    reasoning,
+  });
 }
 
 /** Which sessions an `activeSince` read keeps. */
@@ -341,14 +408,24 @@ export class OpenCodeSource implements Source {
   /**
    * Messages of one page from the kept sessions.
    * @param rows - One page of part rows.
-   * @param reached - Sessions to keep.
+   * @param read - What the whole read carries from page to page.
+   * @param read.reached - Sessions to keep.
+   * @param read.first - Where each message's tokens go.
    * @yields {Message} Each kept message.
    */
-  private *messagesOf(rows: readonly PartRow[], reached: Readonly<Reach>): Generator<Message> {
+  private *messagesOf(
+    rows: readonly PartRow[],
+    read: { readonly reached: Readonly<Reach>; readonly first: FirstParts },
+  ): Generator<Message> {
+    const { reached, first } = read;
     for (const row of rows) {
       if (!reached.keeps(row.sid)) continue;
       const message = this.messageFromRow(row);
-      if (message) yield message;
+      if (!message) continue;
+      if (message.role === "assistant" && first.claim(row.mid)) {
+        Object.assign(message, openCodeUsage(row.tokens));
+      }
+      yield message;
     }
   }
 
@@ -499,6 +576,7 @@ export class OpenCodeSource implements Source {
       const reached = reach(db, options?.activeSince);
       if (reached.empty) return;
       let boundary: Boundary | undefined;
+      const first = firstParts();
       while (true) {
         const { whereSql, args } = partPage(options?.sessionId, reached.json, boundary);
         const rows = db
@@ -509,6 +587,8 @@ export class OpenCodeSource implements Source {
       json_extract(m.data, '$.role') as role,
       json_extract(m.data, '$.modelID') as model,
       json_extract(m.data, '$.providerID') as provider,
+      json_extract(m.data, '$.tokens') as tokens,
+      p.message_id as mid,
       p.time_created as tc,
       p.session_id as sid,
       p.rowid as rid,
@@ -528,7 +608,7 @@ export class OpenCodeSource implements Source {
         if (!last) break;
         boundary = { timestamp: last.tc, rowId: last.rid };
 
-        yield* this.messagesOf(rows, reached);
+        yield* this.messagesOf(rows, { reached, first });
       }
     } finally {
       db.close();
