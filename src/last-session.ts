@@ -96,9 +96,12 @@ export async function lastSession(
   return undefined;
 }
 
+/** Latest messages the hint reads, fewer than the tool's default window. */
+const CATCH_UP_LIMIT = 20;
+
 /**
  * Quotes file text for the prompt; angle brackets escape too, so it can't close the section tag.
- * @param value - A session id or directory from a session file.
+ * @param value - A harness name, session id or directory.
  * @returns {string} A one-line JSON string literal.
  */
 function promptText(value: string): string {
@@ -108,22 +111,20 @@ function promptText(value: string): string {
 }
 
 /**
- * A prompt section naming the session, quoted, since its id and directory come from the file.
+ * A prompt section with a ready read call, quoted, since its id and directory come from the file.
  * @param session - What {@link lastSession} found.
  * @param cwd - The directory the agent runs in now.
  * @returns {string} Lines for the system prompt.
  */
 export function lastSessionPrompt(session: Readonly<LastSession>, cwd: string): string {
-  const lines = [
-    `Harness: ${session.source}`,
-    `Session id: ${promptText(session.sessionId)}`,
-    `Last active: ${new Date(session.updatedAt).toISOString()}`,
-  ];
+  const lines = [`Last active: ${new Date(session.updatedAt).toISOString()}`];
   if (directoryPrefix(session.cwd) !== directoryPrefix(cwd)) {
     lines.push(`Directory: ${promptText(session.cwd)}`);
   }
+  const source = promptText(session.source);
+  const sessionId = promptText(session.sessionId);
   lines.push(
-    "Read it with sessions_read: the harness is its source, fromEnd for the latest turns.",
+    `Read its latest turns: sessions_read({ source: ${source}, sessionId: ${sessionId}, fromEnd: true, limit: ${CATCH_UP_LIMIT} })`,
   );
   return lines.join("\n");
 }

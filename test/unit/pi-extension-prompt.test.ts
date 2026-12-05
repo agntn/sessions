@@ -79,10 +79,8 @@ describe("Pi extension prompt", () => {
 
     expect(sections?.["last_session"]).toBe(
       [
-        "Harness: pi",
-        'Session id: "before"',
         "Last active: 2026-12-01T00:00:00.000Z",
-        "Read it with sessions_read: the harness is its source, fromEnd for the latest turns.",
+        'Read its latest turns: sessions_read({ source: "pi", sessionId: "before", fromEnd: true, limit: 20 })',
       ].join("\n"),
     );
   });
