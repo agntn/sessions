@@ -282,6 +282,12 @@ describe("DshSource", () => {
     expect(await texts(undefined, true)).toEqual(["next", "written"]);
   });
 
+  it("reads every frame of a log small enough for one read", async () => {
+    writeLog({ id: "session-small" }, [prompt(1, "one"), prompt(2, "two"), prompt(3, "three")]);
+
+    expect(await texts()).toEqual(["one", "two", "three"]);
+  });
+
   it("reads a log dsh wrote with compression off", async () => {
     writeLog({ id: "session-plain", plain: true }, [prompt(1, "plain text")]);
 

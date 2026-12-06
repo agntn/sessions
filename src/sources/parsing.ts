@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { pipeline, type Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { createZstdDecompress } from "node:zlib";
@@ -136,6 +136,29 @@ export function parseJsonRecord(text: string): Readonly<Record<string, unknown>>
 }
 
 /**
+ * Every frame's bytes. Node before 26.10 stops a read at the first one.
+ *
+ * @param path - Compressed file.
+ * @param highWaterMark - Read size, when the caller wants small reads.
+ * @yields {Buffer} Decoded bytes of every frame, in order.
+ */
+async function* zstdChunks(path: string, highWaterMark?: number): AsyncGenerator<Buffer> {
+  const size = statSync(path).size;
+  for (let start = 0; start < size;) {
+    const decompress = createZstdDecompress();
+    const file = createReadStream(path, { start, ...(highWaterMark && { highWaterMark }) });
+    const input = pipeline(file, decompress, () => {});
+    try {
+      yield* input as AsyncIterable<Buffer>;
+    } finally {
+      input.destroy();
+    }
+    if (decompress.bytesWritten === 0) return;
+    start += decompress.bytesWritten;
+  }
+}
+
+/**
  * Streams JSONL split on `\n` alone, since readline also cuts at the U+2028 JSON leaves raw.
  *
  * @param path - JSONL file to read, zstd compressed when it ends in `.zst` or `.zstd`.
@@ -143,14 +166,13 @@ export function parseJsonRecord(text: string): Readonly<Record<string, unknown>>
  * @yields {string} Each line without its `\n`; an empty last line is skipped.
  */
 export async function* jsonlLines(path: string, highWaterMark?: number): AsyncGenerator<string> {
-  const file = createReadStream(path, highWaterMark === undefined ? {} : { highWaterMark });
-  const input: Readable = /\.zstd?$/u.test(path)
-    ? pipeline(file, createZstdDecompress(), () => {})
-    : file;
+  const input: AsyncIterable<Buffer> & Partial<Pick<Readable, "destroy">> = /\.zstd?$/u.test(path)
+    ? zstdChunks(path, highWaterMark)
+    : createReadStream(path, highWaterMark === undefined ? {} : { highWaterMark });
   const decoder = new StringDecoder("utf8");
   let pending = "";
   try {
-    for await (const chunk of input as AsyncIterable<Buffer>) {
+    for await (const chunk of input) {
       const parts = decoder.write(chunk).split("\n");
       const tail = parts.pop() ?? "";
       for (const part of parts) {
@@ -162,6 +184,6 @@ export async function* jsonlLines(path: string, highWaterMark?: number): AsyncGe
     const last = pending + decoder.end();
     if (last) yield last;
   } finally {
-    input.destroy();
+    input.destroy?.();
   }
 }
