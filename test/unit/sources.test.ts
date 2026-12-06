@@ -36,6 +36,7 @@ describe("public harness registry", () => {
       "antigravity",
       "claude",
       "codex",
+      "dsh",
       "gemini",
       "grok",
       "hermes",
