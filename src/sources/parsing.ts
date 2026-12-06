@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { pipeline, Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { createZstdDecompress } from "node:zlib";
+import { constants, createZstdDecompress } from "node:zlib";
 import type { Message, Usage, UsageCache } from "../core/types.ts";
 
 /**
@@ -251,7 +251,7 @@ async function* frameWrites(path: string, highWaterMark?: number): AsyncGenerato
 }
 
 /**
- * Decoded zstd bytes, every frame of them.
+ * Decoded zstd bytes, every frame of them. A cut last frame keeps what came before it.
  * @param path - Compressed file.
  * @param highWaterMark - Read size, when the caller wants small reads.
  * @returns {Readable} The bytes.
@@ -259,7 +259,7 @@ async function* frameWrites(path: string, highWaterMark?: number): AsyncGenerato
 function zstdChunks(path: string, highWaterMark?: number): Readable {
   return pipeline(
     Readable.from(frameWrites(path, highWaterMark)),
-    createZstdDecompress(),
+    createZstdDecompress({ finishFlush: constants.ZSTD_e_flush }),
     () => {},
   );
 }

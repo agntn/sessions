@@ -25,13 +25,16 @@ function skippable(size: number): string {
   return frame.toString("base64");
 }
 
-/* Every line of a compressed file, given as base64, read this many bytes at a time. */
-async function lines(base64: string, highWaterMark?: number): Promise<string[]> {
+/* Every line of a compressed base64 file, read in steps of this many bytes. */
+async function lines(base64: string, highWaterMark?: number, slow = false): Promise<string[]> {
   directory ??= mkdtempSync(join(tmpdir(), "sessions-jsonl-"));
   const path = join(directory, "log.jsonl.zstd");
   writeFileSync(path, base64, { encoding: "base64" });
   const out: string[] = [];
-  for await (const line of jsonlLines(path, highWaterMark)) out.push(line);
+  for await (const line of jsonlLines(path, highWaterMark)) {
+    out.push(line);
+    if (slow) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
   return out;
 }
 
@@ -49,6 +52,15 @@ describe("jsonlLines over zstd frames", () => {
     ]);
 
     expect(await lines(log.toString("base64"), 3)).toEqual(["a", "b"]);
+  });
+
+  it("keeps every whole line before a cut last frame, however slow the reader", async () => {
+    const records = Array.from({ length: 300 }, (_, index) => `${index} ${"p".repeat(200)}\n`);
+    const log = Buffer.from(frames(...records), "base64");
+
+    const read = await lines(log.subarray(0, -5).toString("base64"), 4096, true);
+
+    expect(read.slice(0, 299)).toEqual(records.slice(0, 299).map((record) => record.trim()));
   });
 
   it("reads a frame whose blocks span many reads", async () => {
