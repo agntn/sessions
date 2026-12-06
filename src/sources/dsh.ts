@@ -31,8 +31,11 @@ interface SessionLog {
 /** What the first line of a log settles for every message after it. */
 interface Header {
   readonly sessionId: string;
+  readonly createdAt?: number;
   readonly cwd?: string;
   readonly parent?: string;
+  /** A run some agent delegated, whether or not it names the parent. */
+  readonly delegated: boolean;
 }
 
 interface Transcript extends Header {
@@ -85,7 +88,15 @@ function headerOf(line: string): Header | undefined {
   const entry = parseJsonRecord(line);
   const sessionId = text(entry?.id);
   if (entry?.type !== "session" || entry.version !== VERSION || !sessionId) return undefined;
-  return { sessionId, cwd: text(entry.cwd), parent: text(entry.parentSession) };
+  const depth = typeof entry.delegationDepth === "number" ? entry.delegationDepth : 0;
+  const parent = text(entry.parentSession);
+  return {
+    sessionId,
+    createdAt: nativeTime(entry.createdAt),
+    cwd: text(entry.cwd),
+    parent,
+    delegated: depth > 0 || entry.origin === "subagent" || Boolean(parent),
+  };
 }
 
 async function peekHeader(path: string): Promise<Header | undefined> {
@@ -216,7 +227,7 @@ export class DshSource implements Source {
   private userAuthor(message: Native, transcript: Readonly<Transcript>): Participant {
     const kind = text(record(message.source).kind) ?? "user";
     if (kind !== "user") return { platform: "extension", name: kind, isBot: true };
-    return transcript.parent ? BOT : this.user;
+    return transcript.delegated ? BOT : this.user;
   }
 
   /**
@@ -263,6 +274,8 @@ export class DshSource implements Source {
       sessionId: transcript.sessionId,
       timestamp,
       timestampSource: native === undefined ? "file" : "message",
+      ...(transcript.createdAt !== undefined &&
+        transcript.createdAt !== timestamp && { sessionCreatedAt: transcript.createdAt }),
       date: new Date(timestamp).toISOString().split("T")[0],
       ...draft,
       channel: { platform: "cli", name: this.name },

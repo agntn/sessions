@@ -24,6 +24,8 @@ interface Log {
   readonly id: string;
   readonly cwd?: string;
   readonly parent?: string;
+  /** Delegation depth without a parent id, as a seeded run writes it. */
+  readonly depth?: number;
   readonly version?: number;
   /** Compression off. */
   readonly plain?: boolean;
@@ -43,7 +45,7 @@ function writeLog(log: Log, events: readonly Event[]): string {
     id: log.id,
     createdAt: AT,
     cwd,
-    delegationDepth: log.parent ? 1 : 0,
+    delegationDepth: log.depth ?? (log.parent ? 1 : 0),
     ...(log.parent ? { parentSession: log.parent, origin: "subagent" } : {}),
   };
   const lines = [header, ...events].map((event) => `${JSON.stringify(event)}\n`);
@@ -217,11 +219,29 @@ describe("DshSource", () => {
 
   it("gives a subagent run its parent, and its prompt to the parent agent", async () => {
     writeLog({ id: "b5a85cae", parent: "session-lead" }, [prompt(1, "dig into the carrier")]);
+    writeLog({ id: "c6b96dbf", depth: 2, cwd: "/work/other" }, [prompt(1, "and this one")]);
+
+    const messages = await read();
+
+    expect(messages.map((message) => [message.sessionId, message.context])).toEqual(
+      expect.arrayContaining([
+        ["b5a85cae", { cwd: "/work/project", parentSessionId: "session-lead" }],
+        ["c6b96dbf", { cwd: "/work/other" }],
+      ]),
+    );
+    expect(messages.map((message) => message.author)).toEqual([
+      { platform: "cli", name: "dsh", isBot: true },
+      { platform: "cli", name: "dsh", isBot: true },
+    ]);
+  });
+
+  it("opens the session when the header says, not at the first message", async () => {
+    writeLog({ id: "session-a" }, [prompt(5, "late start")]);
 
     const [message] = await read();
 
-    expect(message?.context).toEqual({ cwd: "/work/project", parentSessionId: "session-lead" });
-    expect(message?.author).toEqual({ platform: "cli", name: "dsh", isBot: true });
+    expect([message?.timestamp, message?.sessionCreatedAt]).toEqual([AT + 5000, AT]);
+    expect((await create("dsh", { path: root }).list())[0]?.createdAt).toBe(AT);
   });
 
   it("says when a turn ended early, and keeps quiet when it just finished", async () => {
@@ -319,9 +339,10 @@ describe("DshSource", () => {
   it("drops a log last written before activeSince", async () => {
     const since = AT + 60_000;
     const idle = writeLog({ id: "session-idle" }, [prompt(1, "idle")]);
-    writeLog({ id: "session-live", cwd: "/work/other" }, [prompt(1, "live")]);
-    const old = new Date(since - 1000);
+    const live = writeLog({ id: "session-live", cwd: "/work/other" }, [prompt(1, "live")]);
+    const [old, fresh] = [new Date(since - 1000), new Date(since + 1000)];
     utimesSync(join(idle, "session.v4.jsonl.zstd"), old, old);
+    utimesSync(join(live, "session.v4.jsonl.zstd"), fresh, fresh);
 
     expect(await texts({ activeSince: since })).toEqual(["live"]);
   });
