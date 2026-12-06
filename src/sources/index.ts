@@ -8,6 +8,7 @@ import { SourcePathError, UnknownSourceError } from "../core/errors.ts";
 import { AntigravitySource } from "./antigravity.ts";
 import { ClaudeSource } from "./claude.ts";
 import { CodexSource } from "./codex.ts";
+import { DshSource } from "./dsh.ts";
 import { GeminiSource } from "./gemini.ts";
 import { GrokSource } from "./grok.ts";
 import { HermesSource } from "./hermes.ts";
@@ -38,6 +39,7 @@ const adapters: Record<string, AdapterFactory> = {
   antigravity: (options) => new AntigravitySource(options?.path),
   claude: (options) => new ClaudeSource(options?.path),
   codex: (options) => new CodexSource(options?.paths?.length ? options.paths : options?.path),
+  dsh: (options) => new DshSource(options?.path),
   gemini: (options) => new GeminiSource(options?.path),
   grok: (options) => new GrokSource(options?.path),
   hermes: (options) => new HermesSource(options?.path),

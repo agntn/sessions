@@ -104,7 +104,7 @@ describe("Pi extension", () => {
     const list = runtime.tools.get("sessions_list") as {
       parameters: { properties?: { sources?: { maxItems?: number } } };
     };
-    expect(list.parameters.properties?.sources?.maxItems).toBe(13);
+    expect(list.parameters.properties?.sources?.maxItems).toBe(14);
   });
 
   it("reports supported source availability", async () => {
