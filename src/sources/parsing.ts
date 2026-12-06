@@ -1,7 +1,8 @@
-import { createReadStream, statSync } from "node:fs";
-import { pipeline, type Readable } from "node:stream";
+import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { pipeline, Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { createZstdDecompress } from "node:zlib";
+import { createZstdDecompress, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import type { Message, Usage, UsageCache } from "../core/types.ts";
 
 /**
@@ -135,27 +136,44 @@ export function parseJsonRecord(text: string): Readonly<Record<string, unknown>>
   }
 }
 
+let everyFrame: boolean | undefined;
+
+/** @returns {boolean} Whether a zstd decoder reads past the first frame, as Node does from 26.10. */
+function decodesEveryFrame(): boolean {
+  everyFrame ??=
+    zstdDecompressSync(Buffer.concat([zstdCompressSync("a"), zstdCompressSync("b")])).length === 2;
+  return everyFrame;
+}
+
 /**
- * Every frame's bytes. Node before 26.10 stops a read at the first one.
- *
+ * One frame per decoder, from the file read once, for a Node that stops at the first frame.
  * @param path - Compressed file.
- * @param highWaterMark - Read size, when the caller wants small reads.
  * @yields {Buffer} Decoded bytes of every frame, in order.
  */
-async function* zstdChunks(path: string, highWaterMark?: number): AsyncGenerator<Buffer> {
-  const size = statSync(path).size;
-  for (let start = 0; start < size;) {
+async function* frameByFrame(path: string): AsyncGenerator<Buffer> {
+  const bytes = await readFile(path);
+  for (let start = 0; start < bytes.length;) {
     const decompress = createZstdDecompress();
-    const file = createReadStream(path, { start, ...(highWaterMark && { highWaterMark }) });
-    const input = pipeline(file, decompress, () => {});
-    try {
-      yield* input as AsyncIterable<Buffer>;
-    } finally {
-      input.destroy();
-    }
+    const output = pipeline(Readable.from([bytes.subarray(start)]), decompress, () => {});
+    yield* output as AsyncIterable<Buffer>;
     if (decompress.bytesWritten === 0) return;
     start += decompress.bytesWritten;
   }
+}
+
+/**
+ * Decoded zstd bytes, every frame of them.
+ * @param path - Compressed file.
+ * @param highWaterMark - Read size, when the caller wants small reads.
+ * @returns {AsyncIterable<Buffer> & Partial<Pick<Readable, "destroy">>} The bytes.
+ */
+function zstdChunks(
+  path: string,
+  highWaterMark?: number,
+): AsyncIterable<Buffer> & Partial<Pick<Readable, "destroy">> {
+  if (!decodesEveryFrame()) return frameByFrame(path);
+  const file = createReadStream(path, highWaterMark === undefined ? {} : { highWaterMark });
+  return pipeline(file, createZstdDecompress(), () => {});
 }
 
 /**
