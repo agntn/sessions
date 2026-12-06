@@ -1,8 +1,7 @@
 import { createReadStream } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { pipeline, Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { createZstdDecompress, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { createZstdDecompress } from "node:zlib";
 import type { Message, Usage, UsageCache } from "../core/types.ts";
 
 /**
@@ -136,44 +135,133 @@ export function parseJsonRecord(text: string): Readonly<Record<string, unknown>>
   }
 }
 
-let everyFrame: boolean | undefined;
+const ZSTD_MAGIC = 0xfd2fb528;
+/** Skippable frames take the 16 magics from this one up. */
+const SKIPPABLE_MAGIC = 0x184d2a50;
+const DICT_ID_BYTES = [0, 1, 2, 4] as const;
+const CONTENT_SIZE_BYTES = [0, 2, 4, 8] as const;
 
-/** @returns {boolean} Whether a zstd decoder reads past the first frame, as Node does from 26.10. */
-function decodesEveryFrame(): boolean {
-  everyFrame ??=
-    zstdDecompressSync(Buffer.concat([zstdCompressSync("a"), zstdCompressSync("b")])).length === 2;
-  return everyFrame;
+/** What the cutter reads next in a zstd stream. */
+type FramePart = "frame" | "block" | "checksum" | "other";
+
+/** Cuts zstd bytes at frame ends, where Node before 26.10 stops a write. Reads headers only. */
+class FrameCutter {
+  #pending: Buffer = Buffer.alloc(0);
+  #known = 0;
+  #part: FramePart = "frame";
+  #checksum = false;
+  #frameEnds = false;
+
+  /** The next read, which `cut()` takes in. */
+  chunk: Buffer = Buffer.alloc(0);
+
+  /** @yields {Buffer} Writes from `chunk` on, none crossing a frame end. */
+  *cut(): Generator<Buffer> {
+    this.#pending = Buffer.concat([this.#pending, this.chunk]);
+    let out: Buffer[] = [];
+    for (;;) {
+      if (this.#known === 0 && !this.#next()) break;
+      const take = Math.min(this.#known, this.#pending.length);
+      out.push(this.#pending.subarray(0, take));
+      this.#pending = this.#pending.subarray(take);
+      this.#known -= take;
+      if (this.#known > 0) break;
+      if (!this.#frameEnds) continue;
+      this.#frameEnds = false;
+      yield Buffer.concat(out);
+      out = [];
+    }
+    if (out.length > 0) yield Buffer.concat(out);
+  }
+
+  /** @returns {Buffer} What never made a whole header, for the decoder to refuse. */
+  rest(): Buffer {
+    return this.#pending;
+  }
+
+  /** @returns {boolean} Whether the next header was there to read. */
+  #next(): boolean {
+    if (this.#part === "checksum") return this.#endFrame(this.#checksum ? 4 : 0);
+    if (this.#part === "block") return this.#block();
+    if (this.#part === "other") return this.#endFrame(this.#pending.length);
+    return this.#frame();
+  }
+
+  #frame(): boolean {
+    if (this.#pending.length < 8) return false;
+    const magic = this.#pending.readUInt32LE(0);
+    if (magic === ZSTD_MAGIC) return this.#frameHeader(this.#pending[4] ?? 0);
+    if ((magic & 0xfffffff0) >>> 0 !== SKIPPABLE_MAGIC) this.#part = "other";
+    else this.#known = 8 + this.#pending.readUInt32LE(4);
+    this.#frameEnds = this.#part === "frame";
+    return this.#part === "frame" || this.#next();
+  }
+
+  /**
+   * Header bytes as the descriptor sizes them.
+   * @param descriptor - The frame header descriptor byte.
+   * @returns {boolean} Always true.
+   */
+  #frameHeader(descriptor: number): boolean {
+    const single = (descriptor & 0x20) !== 0;
+    const sizeBytes = CONTENT_SIZE_BYTES[descriptor >> 6] ?? 0;
+    const dictBytes = DICT_ID_BYTES[descriptor & 3] ?? 0;
+    this.#known = 5 + (single ? 0 : 1) + dictBytes + (single && sizeBytes === 0 ? 1 : sizeBytes);
+    this.#checksum = (descriptor & 4) !== 0;
+    this.#part = "block";
+    return true;
+  }
+
+  #block(): boolean {
+    if (this.#pending.length < 3) return false;
+    const header = this.#pending.readUIntLE(0, 3);
+    const rle = ((header >> 1) & 3) === 1;
+    this.#known = 3 + (rle ? 1 : header >> 3);
+    if (header & 1) this.#part = "checksum";
+    return true;
+  }
+
+  #endFrame(bytes: number): boolean {
+    this.#known = bytes;
+    this.#frameEnds = this.#part !== "other";
+    if (this.#part === "checksum") this.#part = "frame";
+    return bytes > 0 || this.#frameEnds;
+  }
 }
 
 /**
- * One frame per decoder, from the file read once, for a Node that stops at the first frame.
+ * Compressed bytes cut at frame ends.
  * @param path - Compressed file.
- * @yields {Buffer} Decoded bytes of every frame, in order.
+ * @param highWaterMark - Read size, when the caller wants small reads.
+ * @yields {Buffer} Writes for one decoder.
  */
-async function* frameByFrame(path: string): AsyncGenerator<Buffer> {
-  const bytes = await readFile(path);
-  for (let start = 0; start < bytes.length;) {
-    const decompress = createZstdDecompress();
-    const output = pipeline(Readable.from([bytes.subarray(start)]), decompress, () => {});
-    yield* output as AsyncIterable<Buffer>;
-    if (decompress.bytesWritten === 0) return;
-    start += decompress.bytesWritten;
+async function* frameWrites(path: string, highWaterMark?: number): AsyncGenerator<Buffer> {
+  const file = createReadStream(path, highWaterMark === undefined ? {} : { highWaterMark });
+  const cutter = new FrameCutter();
+  try {
+    for await (const chunk of file as AsyncIterable<Buffer>) {
+      cutter.chunk = chunk;
+      yield* cutter.cut();
+    }
+  } finally {
+    file.destroy();
   }
+  const rest = cutter.rest();
+  if (rest.length > 0) yield rest;
 }
 
 /**
  * Decoded zstd bytes, every frame of them.
  * @param path - Compressed file.
  * @param highWaterMark - Read size, when the caller wants small reads.
- * @returns {AsyncIterable<Buffer> & Partial<Pick<Readable, "destroy">>} The bytes.
+ * @returns {Readable} The bytes.
  */
-function zstdChunks(
-  path: string,
-  highWaterMark?: number,
-): AsyncIterable<Buffer> & Partial<Pick<Readable, "destroy">> {
-  if (!decodesEveryFrame()) return frameByFrame(path);
-  const file = createReadStream(path, highWaterMark === undefined ? {} : { highWaterMark });
-  return pipeline(file, createZstdDecompress(), () => {});
+function zstdChunks(path: string, highWaterMark?: number): Readable {
+  return pipeline(
+    Readable.from(frameWrites(path, highWaterMark)),
+    createZstdDecompress(),
+    () => {},
+  );
 }
 
 /**
