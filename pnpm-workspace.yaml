@@ -14,15 +14,15 @@ catalogs:
     "@agntn/ox": 0.2.0
     "@earendil-works/pi-coding-agent": 0.99.2
     "@earendil-works/pi-tui": 0.99.2
-    "@modelcontextprotocol/client": 2.4.0
-    "@modelcontextprotocol/server": 2.4.0
+    "@modelcontextprotocol/client": 2.5.0
+    "@modelcontextprotocol/server": 2.5.0
     "@oh-my-pi/pi-coding-agent": 18.22.2
-    "@types/node": 25.3.5
-    ai: 7.0.183
+    "@types/node": 25.9.12
+    ai: 7.1.3
     obuild: 0.4.45
     typescript: 5.9.3
-    vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
-    vite-plus: 1.8.0
+    vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+    vite-plus: 1.10.0
 
 cleanupUnusedCatalogs: true
 
