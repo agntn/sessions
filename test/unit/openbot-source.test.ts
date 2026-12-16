@@ -51,8 +51,10 @@ afterEach(() => {
 function database(schema: string, statements: readonly string[]): void {
   const db = new DatabaseSync(dbPath);
   try {
+    db.exec("BEGIN");
     db.exec(schema);
     for (const sql of statements) db.exec(sql);
+    db.exec("COMMIT");
   } finally {
     db.close();
   }
