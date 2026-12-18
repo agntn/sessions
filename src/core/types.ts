@@ -131,8 +131,15 @@ export interface SourceFile {
 
 /** How {@link Source.resume} reads one session file. */
 export interface SourceResumeOptions {
-  /** The `position` an earlier read of this file returned; omit it to read from the top. */
+  /** The `position` an earlier read of this file returned; omit it to read from `from`. */
   readonly position?: string;
+  /**
+   * Where a read without a `position` starts. `"end"` hands out nothing the file already holds,
+   * only the position past it, so a caller following a live session skips its history. A JSONL
+   * file is then parsed no further than its opening lines: what only a later line settled, like
+   * the model of a Codex turn, stays absent until a new line says it again.
+   */
+  readonly from?: "start" | "end";
   /** As {@link SourceReadOptions.onRecord}, for the records past the position. */
   readonly onRecord?: (record: SourceRecord) => void;
 }

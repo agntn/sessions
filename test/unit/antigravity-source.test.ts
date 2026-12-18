@@ -431,6 +431,24 @@ describe("Antigravity source", () => {
     expect(second.messages.map((item) => item.blocks[0]?.text)).toEqual(["edited", "second"]);
   });
 
+  it("starts at the end when asked, and over once a step it passed changes", async () => {
+    const path = conversation("c1", [userInput(0, "first"), userInput(1, "second")]);
+    const source = new AntigravitySource(directory);
+
+    const end = await source.resume(path, { from: "end" });
+    append(path, [userInput(2, "third")]);
+    const after = await source.resume(path, { position: end.position });
+    rmSync(path);
+    conversation("c1", [userInput(0, "edited"), userInput(1, "second"), userInput(2, "third")]);
+    const edited = await source.resume(path, { position: after.position });
+
+    expect(end).toMatchObject({ messages: [], restarted: false });
+    expect(after.restarted).toBe(false);
+    expect(after.messages.map((item) => item.blocks[0]?.text)).toEqual(["third"]);
+    expect(edited.restarted).toBe(true);
+    expect(edited.messages).toHaveLength(3);
+  });
+
   it("rejects a resume of a conversation that is gone", async () => {
     const source = new AntigravitySource(directory);
     await expect(source.resume(join(directory, "conversations", "gone.db"))).rejects.toThrow();
