@@ -249,7 +249,7 @@ const STREAMS: readonly Stream[] = [
       t.agent_id AS agentId, t.title AS title, p.provider AS provider,
       p.external_session_id AS providerSessionId, p.model AS model`,
     messages: "projection_thread_messages m",
-    createdAt: "m.created_at",
+    createdAt: "json_extract(m.message_json, '$.createdAt')",
     agentId: "t.agent_id",
     joins: `JOIN projection_threads t ON t.thread_id = m.thread_id
       LEFT JOIN projection_turns u ON u.turn_id = m.turn_id

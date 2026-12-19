@@ -349,6 +349,7 @@ describe("OpenBotSource team channels", () => {
        WHERE agent_id = 'agent-1'`,
       threadRow(0, prompt),
       threadRow(1, reply),
+      `UPDATE projection_thread_messages SET created_at = '${early}' WHERE message_id = 'a'`,
       channel,
       channelRow(1, { id: "q", message: prompt }),
       channelRow(2, { id: "a", message: reply }),
