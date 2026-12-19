@@ -363,6 +363,7 @@ describe("claude resume", () => {
     const reader = new ClaudeSource(base);
 
     const end = await reader.resume(path, { from: "end" });
+    expect(await reader.resume(path, { position: end.position })).toEqual(end);
     appendFileSync(path, `${long.slice(140_000)}\n${turn("new")}\n`);
     const after = await reader.resume(path, { position: end.position });
 
@@ -372,6 +373,11 @@ describe("claude resume", () => {
       "zzz",
       "new",
     ]);
+
+    writeFileSync(path, `${jsonl(history)}${turn("edited")}\n${turn("a".repeat(150_000))}\n`);
+    const changed = await reader.resume(path, { position: end.position });
+    expect(changed.restarted).toBe(true);
+    expect(changed.messages[0]?.blocks[0]?.text).toBe("edited");
   });
 
   it("carries lines and the guard across read chunks", async () => {
@@ -404,6 +410,42 @@ describe("claude resume", () => {
 });
 
 describe("codex resume", () => {
+  it("keeps the first two zstd frames while the third is still being written", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl.zst");
+    const frames = ["one", "two", "three"].map((message, index) => {
+      const payload = { type: "user_message", message };
+      return zstdCompressSync(jsonl([{ type: "event_msg", timestamp: at(index), payload }]));
+    });
+    const bytes = Buffer.concat(frames);
+    const reader = new CodexSource(base);
+
+    writeFileSync(path, bytes.subarray(0, -3));
+    const first = await reader.resume(path);
+    expect(first.messages.map((message) => message.blocks[0]?.text)).toEqual(["one", "two"]);
+    const end = await reader.resume(path, { from: "end" });
+    expect(end).toEqual({ messages: [], restarted: false, position: first.position });
+
+    writeFileSync(path, bytes);
+    const next = await reader.resume(path, { position: first.position });
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["three"]);
+  });
+
+  it("skips a late mirror of a user message from the opening lines", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
+    const reader = new CodexSource(base);
+    const records = fixtures[1]?.records ?? [];
+    writeFileSync(path, jsonl([records[0], records[3], ...history]));
+    const end = await reader.resume(path, { from: "end" });
+
+    appendFileSync(path, jsonl([records[2], records[2]]));
+    const next = await reader.resume(path, { position: end.position });
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["go"]);
+  });
+
   it.each([".jsonl", ".jsonl.zst"])(
     "forgets the model and the copy unread lines of a %s rollout may have ended",
     async (extension) => {

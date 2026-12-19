@@ -80,6 +80,8 @@ if (reader.available()) {
 
 And you're off. Moved your archive? Pass `create("claude", { path: "/custom/claude/projects" })`. Spread over a few folders? `paths` reads them all. Mind the archive size, though. `list()` hauls every message into memory. For big ones, `listSourceSessions` and `readSourceSession` read a page at a time. Only after the newest messages? `readSourceSessionTail` skips the paging.
 
+Waiting for the next reply? No need to catch up on yesterday. Call `createSource("claude").resume(path, { from: "end" })` and pass the returned `position` to the next `resume(path, { position })`. With Codex, a skipped turn can leave the model unknown until the next `turn_context`.
+
 More in the [public exports](./src/index.ts), [window types](./src/tool-reader.ts), [session contract](./src/core/session.ts) and [message types](./src/core/types.ts).
 
 ## 🗂️ Which harnesses?

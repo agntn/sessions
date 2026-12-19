@@ -542,14 +542,10 @@ class JsonlNormalizer {
     if (!repeat) this.hold.count(codexUsage(info.last_token_usage).usage);
   }
 
-  /**
-   * Forgets what unread records could have changed, for a read that jumps to the end.
-   * The first `session_meta` still holds; the copy it announced is over by then.
-   */
+  /** A skipped turn can change the model, not the session header. */
   skip(): void {
     this.copy = undefined;
     this.model = {};
-    this.mirrors = new MirrorTracker();
     this.lastCount = undefined;
     this.total = undefined;
   }

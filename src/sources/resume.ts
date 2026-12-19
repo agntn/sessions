@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { pipeline, type Readable } from "node:stream";
-import { createZstdDecompress } from "node:zlib";
 import type { Message, SourceFileRead, SourceRecord, SourceResumeOptions } from "../core/types.ts";
-import { isRecord, parseJsonRecord } from "./parsing.ts";
+import { isRecord, parseJsonRecord, zstdChunks } from "./parsing.ts";
 
 /** Bytes before a position that must still match. Harnesses append, so the rest isn't rehashed. */
 const GUARD_BYTES = 64;
@@ -22,6 +20,8 @@ interface FilePosition {
   readonly guard: string;
   /** Decoded bytes the file held, cut last line too, so any shrink shows. */
   readonly size?: number;
+  /** The last line started before the tail we checked. */
+  readonly pending?: boolean;
   readonly state?: unknown;
 }
 
@@ -80,7 +80,8 @@ function decodePosition(text: string | undefined): FilePosition | undefined {
   const value = parseJsonRecord(Buffer.from(text ?? "", "base64url").toString("utf8"));
   if (!value || !isOffset(value.offset) || typeof value.guard !== "string") return undefined;
   const size = isOffset(value.size) ? { size: value.size } : {};
-  return { offset: value.offset, guard: value.guard, ...size, state: value.state };
+  const pending = value.pending === true && value.offset === size.size ? { pending: true } : {};
+  return { offset: value.offset, guard: value.guard, ...size, ...pending, state: value.state };
 }
 
 /**
@@ -208,8 +209,9 @@ class FileLines {
    * @yields {string} Each complete line after the position.
    */
   async *lines(last?: number): AsyncGenerator<string> {
-    const file = createReadStream(this.path, { start: this.split.at, end: last });
-    const input: Readable = this.zstd() ? pipeline(file, createZstdDecompress(), () => {}) : file;
+    const input = this.zstd()
+      ? zstdChunks(this.path)
+      : createReadStream(this.path, { start: this.split.at, end: last });
     try {
       for await (const chunk of input as AsyncIterable<Buffer>) {
         this.split.chunk = chunk;
@@ -235,8 +237,10 @@ async function readLines(
   path: string,
   { position, state }: { readonly position: FilePosition; readonly state: LineState },
 ): Promise<{ held: boolean; read: Omit<SourceFileRead, "restarted"> }> {
-  const lines = new FileLines(path, position);
   const messages: Message[] = [];
+  if (position.pending)
+    return { held: true, read: { messages, position: encodePosition(position) } };
+  const lines = new FileLines(path, position);
   for await (const line of lines.lines()) messages.push(...state.take(line));
   messages.push(...(state.end?.() ?? []));
   const next = encodePosition({ ...lines.end(), state: state.save() });
@@ -254,34 +258,62 @@ async function standing(
   position: Readonly<FilePosition> | undefined,
 ): Promise<FilePosition | undefined> {
   if (!position || path.endsWith(".zst")) return position;
-  return (await stat(path)).size >= (position.size ?? 0) ? position : undefined;
+  const { size } = await stat(path);
+  if (size < (position.size ?? 0)) return undefined;
+  if (!position.pending) return position;
+  const tail = await lastLine(path, { size: position.offset, floor: position.offset });
+  if (tail.guard !== position.guard) return undefined;
+  if (size === position.offset) return position;
+  const start = await lastLine(path, { size: position.offset, floor: 0 });
+  return { ...start, state: position.state };
 }
 
 /**
- * Where a plain file's last complete line ends, found from the back without reading the rest.
- * @param path - JSONL file.
- * @param floor - Where the lines already read end; the search goes no further back.
- * @returns {Promise<Omit<FilePosition, "state">>} The position there.
+ * Only chase a long, unfinished line once the file grows.
+ * @param path - Plain JSONL file.
+ * @param options - Search bounds.
+ * @param options.floor - Earliest possible line boundary.
+ * @param options.size - Original EOF when revisiting a pending line.
+ * @returns {Promise<FilePosition>} A line boundary or a guarded pending position.
  */
-async function lastLine(path: string, floor: number): Promise<Omit<FilePosition, "state">> {
+async function lastLine(
+  path: string,
+  options: { readonly floor: number; readonly size?: number },
+): Promise<FilePosition> {
   const file = await open(path);
   try {
-    const { size } = await file.stat();
-    const chunk = Buffer.alloc(CHUNK_BYTES);
+    const size = options.size ?? (await file.stat()).size;
+    const floor = Math.min(size, options.floor);
+    const chunk = Buffer.alloc(Math.min(size, floor === size ? GUARD_BYTES : CHUNK_BYTES));
     let offset = floor;
-    for (let from = size; from > floor && offset === floor;) {
+    let pending = false;
+    for (let from = size; from > floor;) {
       const length = Math.min(chunk.length, from - floor);
       from -= length;
       const { bytesRead } = await file.read(chunk, 0, length, from);
       const cut = chunk.subarray(0, bytesRead).lastIndexOf(NEWLINE);
-      if (cut !== -1) offset = from + cut + 1;
+      if (cut !== -1) {
+        offset = from + cut + 1;
+        break;
+      }
+      if (options.size === undefined && from > floor) {
+        offset = size;
+        pending = true;
+        break;
+      }
     }
     const length = Math.min(GUARD_BYTES, offset);
     const { bytesRead } = await file.read(chunk, 0, length, offset - length);
-    return { offset, guard: digest(chunk.toString("latin1", 0, bytesRead)), size };
+    const guard = digest(chunk.toString("latin1", 0, bytesRead));
+    return pending ? { offset, guard, size, pending } : { offset, guard, size };
   } finally {
     await file.close();
   }
+}
+
+async function plainEnd(path: string, opening: FilePosition): Promise<FilePosition> {
+  if ((opening.size ?? 0) < HEAD_BYTES) return opening;
+  return lastLine(path, { floor: opening.offset });
 }
 
 /**
@@ -289,7 +321,7 @@ async function lastLine(path: string, floor: number): Promise<Omit<FilePosition,
  * A zstd file can't seek, so it still decodes whole, but the lines past the opening go unparsed.
  * @param path - JSONL file, zstd compressed when it ends in `.zst`.
  * @param state - A fresh parser.
- * @returns {Promise<SourceFileRead>} No messages and the position of the last complete line.
+ * @returns {Promise<SourceFileRead>} No history. An unfinished line still counts on the next read.
  */
 async function seekLines(path: string, state: LineState): Promise<SourceFileRead> {
   const zstd = path.endsWith(".zst");
@@ -301,7 +333,7 @@ async function seekLines(path: string, state: LineState): Promise<SourceFileRead
   }
   state.end?.();
   const opening = lines.end();
-  const end = zstd ? opening : await lastLine(path, opening.offset);
+  const end = zstd ? opening : await plainEnd(path, opening);
   if (head > HEAD_BYTES || end.offset > opening.offset) state.skip?.();
   const position = encodePosition({ ...end, state: state.save() });
   return { messages: [], position, restarted: false };
@@ -321,7 +353,9 @@ interface LinesResume extends SourceResumeOptions {
  * @returns {Promise<SourceFileRead>} New messages and the next position.
  */
 export function resumeLines(path: string, options: LinesResume): Promise<SourceFileRead> {
-  return startsAtEnd(options) ? seekLines(path, options.open(undefined)) : linesPast(path, options);
+  return !options.position && options.from === "end"
+    ? seekLines(path, options.open(undefined))
+    : linesPast(path, options);
 }
 
 /**
