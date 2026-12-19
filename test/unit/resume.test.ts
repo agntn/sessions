@@ -328,6 +328,45 @@ describe.each(fixtures)("$name resume", ({ source, file, records }) => {
   });
 });
 
+describe("pi resume", () => {
+  it.each(["complete", "unfinished"])(
+    "finds the header after a long %s extension message when starting at the end",
+    async (status) => {
+      const base = root();
+      const path = join(base, "2026-01-03T10-00-00-000Z_file-id.jsonl");
+      const reader = new PiSource(base);
+      const history = jsonl([
+        {
+          type: "custom_message",
+          customType: "goal-event",
+          display: true,
+          content: "x".repeat(300_000),
+        },
+        { type: "session", id: "header-id", cwd: "/work/app" },
+      ]);
+      const cut = status === "complete" ? history.length : 290_000;
+      writeFileSync(path, history.slice(0, cut));
+
+      const end = await reader.resume(path, { from: "end" });
+      const next = jsonl([
+        { type: "message", timestamp: at(1), message: { role: "user", content: "hello" } },
+      ]);
+      appendFileSync(path, history.slice(cut) + next);
+      const read = await reader.resume(path, { position: end.position });
+
+      expect(end.messages).toEqual([]);
+      expect(read.restarted).toBe(false);
+      const full = await reader.resume(path);
+      expect(read.messages).toEqual(full.messages.slice(status === "complete" ? 1 : 0));
+      expect(read.messages.at(-1)).toMatchObject({
+        sessionId: "header-id",
+        context: { cwd: "/work/app" },
+        blocks: [{ text: "hello" }],
+      });
+    },
+  );
+});
+
 describe("claude resume", () => {
   it("starts over when the file shrank past the position but kept what it covered", async () => {
     const base = root();
