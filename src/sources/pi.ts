@@ -411,7 +411,10 @@ export class PiSource implements Source {
       });
       return message ? [message] : [];
     };
-    return { take, save: () => ({ ...header }), header: () => header };
+    const skip = (): void => {
+      header ??= transcriptHeader(file.path);
+    };
+    return { take, skip, save: () => ({ ...header }), header: () => header };
   }
 
   private async *readFile(

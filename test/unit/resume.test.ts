@@ -328,6 +328,38 @@ describe.each(fixtures)("$name resume", ({ source, file, records }) => {
   });
 });
 
+describe("pi resume", () => {
+  it("finds the header past a long extension message when starting at the end", async () => {
+    const base = root();
+    const path = join(base, "2026-01-03T10-00-00-000Z_file-id.jsonl");
+    const reader = new PiSource(base);
+    writeFileSync(
+      path,
+      jsonl([
+        {
+          type: "custom_message",
+          customType: "goal-event",
+          display: true,
+          content: "x".repeat(300_000),
+        },
+        { type: "session", id: "header-id", cwd: "/work/app" },
+      ]),
+    );
+
+    const end = await reader.resume(path, { from: "end" });
+    appendFileSync(
+      path,
+      jsonl([{ type: "message", timestamp: at(1), message: { role: "user", content: "hello" } }]),
+    );
+    const read = await reader.resume(path, { position: end.position });
+
+    expect(end.messages).toEqual([]);
+    expect(read.messages).toMatchObject([
+      { sessionId: "header-id", context: { cwd: "/work/app" }, blocks: [{ text: "hello" }] },
+    ]);
+  });
+});
+
 describe("claude resume", () => {
   it("starts over when the file shrank past the position but kept what it covered", async () => {
     const base = root();
