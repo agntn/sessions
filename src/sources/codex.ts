@@ -55,7 +55,9 @@ interface ParsedTimestamp {
 }
 
 function extractSessionId(filename: string): string {
-  const match = filename.match(/rollout-[\dT-]+-(.+)\.jsonl?(?:\.zst)?$/);
+  const match = filename.match(
+    /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl?(?:\.zst)?$/,
+  );
   return match?.[1] ?? filename.replace(/\.jsonl?(?:\.zst)?$/, "");
 }
 

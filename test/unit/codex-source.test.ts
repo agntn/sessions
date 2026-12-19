@@ -34,6 +34,31 @@ afterEach(() => {
 });
 
 describe("CodexSource JSONL", () => {
+  it("preserves numeric UUIDs in plain and compressed rollout names", async () => {
+    const ids = ["01912345-1234-7000-8000-012345678901", "01992345-1234-7000-8000-012345678902"];
+    for (const [index, id] of ids.entries()) {
+      const file = `rollout-2026-03-10T10-00-00-${id}.jsonl`;
+      const rows = [
+        { type: "session_meta", payload: { id, cwd: tempDir } },
+        { type: "event_msg", payload: { type: "user_message", message: `fixture ${index}` } },
+      ];
+      if (index === 0) writeJsonl(file, rows);
+      else {
+        const payload = rows.map((row) => JSON.stringify(row)).join("\n");
+        writeFileSync(join(tempDir, `${file}.zst`), zstdCompressSync(payload));
+      }
+    }
+
+    const source = new CodexSource(tempDir);
+    expect((await source.files()).map((file) => file.sessionId).sort()).toEqual(ids);
+    for (const [index, id] of ids.entries()) {
+      const messages = await collect(source, { sessionId: id, cwd: tempDir });
+      expect(messages.map((message) => [message.sessionId, message.blocks])).toEqual([
+        [id, [{ type: "text", text: `fixture ${index}` }]],
+      ]);
+    }
+  });
+
   it("parses user event_msg", async () => {
     writeJsonl("rollout-2026-03-10T10-00-00-abc123.jsonl", [
       { type: "session_meta", payload: { cwd: "/home/user/project" } },
