@@ -193,6 +193,18 @@ function parsePayload(payload: Readonly<Record<string, unknown>>): ParsedPayload
   }
 }
 
+function userRecord(entry: Readonly<Record<string, unknown>>): boolean {
+  const { payload } = entry;
+  if (!isRecord(payload)) return false;
+  if (entry.type === "event_msg") return payload.type === "user_message";
+  return (
+    entry.type === "response_item" &&
+    payload.type === "message" &&
+    payload.role !== "assistant" &&
+    payload.role !== "developer"
+  );
+}
+
 function parsedTimestamp(
   entry: Readonly<Record<string, unknown>>,
   fallback: number,
@@ -546,10 +558,33 @@ class JsonlNormalizer {
 
   /** A fork's first ordinal still counts after a seek. */
   skip(): void {
+    this.mirrors = new MirrorTracker();
     if (this.copy?.until === undefined) this.copy = undefined;
     this.model = {};
     this.lastCount = undefined;
     this.total = undefined;
+  }
+
+  /**
+   * A skipped turn can finish a pair or start one.
+   * @param line - A new line after the seek.
+   * @returns {((past: string) => void) | undefined} A reader for missing pairs.
+   */
+  revisit(line: string): ((past: string) => void) | undefined {
+    const next = parseJsonRecord(line);
+    if (!next || !userRecord(next)) return undefined;
+    const history = new JsonlNormalizer(this.source, {
+      sessionId: this.sessionId,
+      mtime: this.mtime,
+      userName: this.userName,
+    });
+    this.mirrors = history.mirrors;
+    return (past) => {
+      const entry = parseJsonRecord(past);
+      if (entry && (history.copy || entry.type === "session_meta" || userRecord(entry))) {
+        history.normalize(entry);
+      }
+    };
   }
 
   /** @returns {boolean} Whether a reply still waits for its count. */
@@ -878,7 +913,13 @@ export class CodexSource implements Source {
       records.flush();
       return out;
     };
-    return { take, end, skip: () => normalizer.skip(), save: () => normalizer.save() };
+    return {
+      take,
+      end,
+      skip: () => normalizer.skip(),
+      revisit: (line) => normalizer.revisit(line),
+      save: () => normalizer.save(),
+    };
   }
 
   private async *readJsonlSession(

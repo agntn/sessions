@@ -497,18 +497,54 @@ describe("codex resume", () => {
     expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["three"]);
   });
 
-  it("skips a late mirror of a user message from the opening lines", async () => {
-    const base = root();
-    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
-    const reader = new CodexSource(base);
-    const records = fixtures[1]?.records ?? [];
-    writeFileSync(path, jsonl([records[0], records[3], ...history]));
-    const end = await reader.resume(path, { from: "end" });
+  describe.each([".jsonl", ".jsonl.zst"])("user mirrors across a seek in %s", (extension) => {
+    const [header, , event, response] = fixtures[1]?.records ?? [];
+    const gap = { type: "noise", text: "x".repeat(300_000) };
+    const neutral = {
+      type: "other_msg",
+      timestamp: at(1),
+      payload: { type: "user_message", message: "go" },
+    };
+    const bytes = (records: readonly unknown[]): string | Buffer => {
+      const text = jsonl(records);
+      return extension === ".jsonl" ? text : zstdCompressSync(text);
+    };
 
-    appendFileSync(path, jsonl([records[2], records[2]]));
-    const next = await reader.resume(path, { position: end.position });
-    expect(next.restarted).toBe(false);
-    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["go"]);
+    it.each([
+      { name: "still waiting", before: [response, gap], after: [event, event], expected: ["go"] },
+      { name: "unpaired", before: [response, gap, neutral, gap], after: [event], expected: [] },
+      { name: "spent", before: [response, gap, event, gap], after: [event], expected: ["go"] },
+      { name: "reversed", before: [event, gap, response], after: [response], expected: ["go"] },
+      { name: "skipped", before: [gap, response], after: [event], expected: [] },
+      {
+        name: "one of two spent",
+        before: [response, response, gap, event],
+        after: [event, event],
+        expected: ["go"],
+      },
+    ])("counts a mirror once: $name", async ({ before, after, expected }) => {
+      const base = root();
+      const path = join(base, `rollout-2026-03-10T10-00-00-abc${extension}`);
+      const reader = new CodexSource(base);
+      writeFileSync(path, bytes([header, ...before]));
+      const prior = await reader.resume(path);
+      const end = await reader.resume(path, { from: "end" });
+      const idle = await reader.resume(path, { position: end.position });
+      expect(idle).toEqual(end);
+
+      appendFileSync(path, bytes(after));
+      const seen: unknown[] = [];
+      const next = await reader.resume(path, {
+        position: idle.position,
+        onRecord: (record) => seen.push(record.raw),
+      });
+
+      expect(next.restarted).toBe(false);
+      expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(expected);
+      const full = await reader.resume(path);
+      expect(next.messages).toEqual(full.messages.slice(prior.messages.length));
+      expect(seen).toEqual(after);
+    });
   });
 
   it("skips the rest of the parent's messages after seeking into a fork", async () => {
