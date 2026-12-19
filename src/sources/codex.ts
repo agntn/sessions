@@ -1000,6 +1000,7 @@ export class CodexSource implements Source {
     }
     const file = { path, mtime, format: "jsonl" } as const;
     return resumeLines(path, {
+      revisitLegacy: true,
       position: options?.position,
       from: options?.from,
       onRecord: options?.onRecord,
