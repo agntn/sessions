@@ -208,25 +208,39 @@ describe("OpenCodeSource", () => {
     await expect(source.summaryWindow(0, 1)).rejects.toThrow("No complete OpenCode session schema");
   });
 
-  it("keeps the old transcript until the v2 reply has a part", async () => {
-    database([text({ sid: "shared", rid: 1, tc: 100 }, "legacy")], [["shared", "/old"]]);
-    v2Database();
-    const db = new DatabaseSync(dbPath);
-    try {
-      db.exec("DELETE FROM session_message WHERE type = 'user'; DELETE FROM session_part;");
-    } finally {
-      db.close();
-    }
+  it.each([true, false])(
+    "keeps the old reply until v2 has parts (prompt copied: %s)",
+    async (copied) => {
+      database(
+        [
+          text({ sid: "shared", rid: 1, tc: 100 }, "question"),
+          { ...text({ sid: "shared", rid: 2, tc: 150 }, "legacy reply"), role: "assistant" },
+        ],
+        [["shared", "/old"]],
+      );
+      v2Database();
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec("DELETE FROM session_part");
+        if (!copied) db.exec("DELETE FROM session_message WHERE id = 'm1'");
+      } finally {
+        db.close();
+      }
 
-    const source = new OpenCodeSource(dbPath);
-    expect(await collect(source)).toMatchObject([
-      { blocks: [{ text: "legacy" }], context: { cwd: "/old" } },
-    ]);
-    expect(await source.summaryWindow(0, 1, { cwd: "/old" })).toMatchObject({
-      total: 1,
-      sessions: [{ id: "shared", snippetText: "legacy", cwd: "/old" }],
-    });
-  });
+      const source = new OpenCodeSource(dbPath);
+      expect(await collect(source, { sessionId: "shared" })).toMatchObject([
+        { blocks: [{ text: "question" }], context: { cwd: "/old" } },
+        { blocks: [{ text: "legacy reply" }], context: { cwd: "/old" } },
+      ]);
+      expect(await source.summaryWindow(0, 2)).toMatchObject({
+        total: 2,
+        sessions: [
+          { id: "shared", messageCount: 2, snippetText: "question", cwd: "/old" },
+          { id: "new", snippetText: "another prompt" },
+        ],
+      });
+    },
+  );
 
   it("parses user text message with correct author", async () => {
     database([

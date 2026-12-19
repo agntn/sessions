@@ -54,17 +54,22 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
         m.type, m.data, 1, p.data
       FROM session_part p JOIN session_message m ON m.id = p.message_id
       WHERE m.type = 'assistant';
-
-      CREATE TEMP VIEW current_sessions AS
-      SELECT id, directory FROM session_v2 s
-      WHERE EXISTS (SELECT 1 FROM current_parts p WHERE p.session_id = s.id);
     `);
-    directories.push(
-      legacy
-        ? "SELECT id, directory FROM current_sessions"
-        : "SELECT id, directory FROM session_v2",
-    );
-    parts.push("SELECT * FROM current_parts");
+    if (legacy) {
+      db.exec(`
+        CREATE TEMP VIEW current_sessions AS
+        SELECT id, directory FROM session_v2 s
+        WHERE EXISTS (SELECT 1 FROM current_parts p WHERE p.session_id = s.id AND p.role = 'assistant')
+           OR NOT EXISTS (SELECT 1 FROM part p WHERE p.session_id = s.id);
+      `);
+      directories.push("SELECT id, directory FROM current_sessions");
+      parts.push(
+        "SELECT * FROM current_parts p WHERE EXISTS (SELECT 1 FROM current_sessions WHERE id = p.session_id)",
+      );
+    } else {
+      directories.push("SELECT id, directory FROM session_v2");
+      parts.push("SELECT * FROM current_parts");
+    }
   }
   if (legacy) {
     const legacyOnly = current
