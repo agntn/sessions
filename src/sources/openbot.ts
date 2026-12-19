@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { openDatabase } from "../core/db.ts";
 import { home } from "../core/env.ts";
 import type {
@@ -28,10 +29,13 @@ interface Agent {
 
 type Agents = Readonly<Record<string, Readonly<Agent>>>;
 
-/** Agents to name owners by and the one session to read, if any. */
-interface StreamScope {
+interface StreamScope extends SourceReadOptions {
   readonly agents: Agents;
-  readonly sessionId: string | undefined;
+}
+
+interface Conditions {
+  readonly sql: string;
+  readonly args: readonly (string | number)[];
 }
 
 /** Last row of a page, compared as a row value so equal ordinals never repeat or vanish. */
@@ -56,7 +60,10 @@ interface Stream {
   readonly tables: readonly string[];
   readonly where: string;
   readonly select: string;
-  readonly from: string;
+  readonly messages: string;
+  readonly createdAt: string;
+  readonly joins: string;
+  readonly agentId?: string;
   readonly filter: string;
   readonly order: string;
   readonly toMessage: (row: Row, agents: Agents) => Message | undefined;
@@ -241,8 +248,10 @@ const STREAMS: readonly Stream[] = [
     select: `m.thread_id AS sid, m.ordinal AS position, m.message_id AS mid, m.message_json AS body,
       t.agent_id AS agentId, t.title AS title, p.provider AS provider,
       p.external_session_id AS providerSessionId, p.model AS model`,
-    from: `projection_thread_messages m
-      JOIN projection_threads t ON t.thread_id = m.thread_id
+    messages: "projection_thread_messages m",
+    createdAt: "json_extract(m.message_json, '$.createdAt')",
+    agentId: "t.agent_id",
+    joins: `JOIN projection_threads t ON t.thread_id = m.thread_id
       LEFT JOIN projection_turns u ON u.turn_id = m.turn_id
       LEFT JOIN projection_provider_sessions p ON p.id = u.provider_session_id`,
     filter: "m.thread_id",
@@ -254,20 +263,47 @@ const STREAMS: readonly Stream[] = [
     where: "coalesce(json_extract(c.message_json, '$.superseded'), 0) <> 1",
     select: `c.channel_id AS sid, c.sequence AS position, c.message_id AS mid, c.message_json AS body,
       json_extract(h.channel_json, '$.name') AS name`,
-    from: `projection_channel_messages c
-      JOIN projection_channels h ON h.channel_id = c.channel_id`,
+    messages: "projection_channel_messages c",
+    createdAt: "json_extract(c.message_json, '$.message.createdAt')",
+    joins: "JOIN projection_channels h ON h.channel_id = c.channel_id",
     filter: "c.channel_id",
     order: "c.channel_id, c.sequence, c.message_id",
     toMessage: (row) => channelMessage(row),
   },
 ];
 
-function pageSql(stream: Readonly<Stream>, sessionId: boolean, cursor: boolean): string {
+function conditions(
+  db: Readonly<DatabaseSync>,
+  stream: Readonly<Stream>,
+  scope: StreamScope,
+): Conditions {
   const predicates = [stream.where];
-  if (sessionId) predicates.push(`${stream.filter} = ?`);
-  if (cursor) predicates.push(`(${stream.order}) > (?, ?, ?)`);
-  return `SELECT ${stream.select} FROM ${stream.from}
-    WHERE ${predicates.join(" AND ")} ORDER BY ${stream.order} LIMIT ?`;
+  const args: (string | number)[] = [];
+  if (scope.sessionId !== undefined) {
+    predicates.push(`${stream.filter} = ?`);
+    args.push(scope.sessionId);
+  }
+  if (scope.activeSince !== undefined) {
+    /** The first page of an active session can predate the cutoff. */
+    const row = db
+      .prepare(
+        `SELECT json_group_array(DISTINCT ${stream.filter}) AS ids FROM ${stream.messages}
+         WHERE ${predicates.join(" AND ")}
+           AND coalesce(round(unixepoch(${stream.createdAt}, 'subsec') * 1000) >= ?, 1)`,
+      )
+      .get(...args, scope.activeSince);
+    predicates.push(`${stream.filter} IN (SELECT value FROM json_each(?))`);
+    args.push(String(row?.ids));
+  }
+  if (stream.agentId && scope.cwd !== undefined) {
+    const prefix = directoryPrefix(scope.cwd);
+    const elsewhere = Object.entries(scope.agents).flatMap(([id, agent]) =>
+      agent.cwd && !inDirectory(agent.cwd, prefix) ? [id] : [],
+    );
+    predicates.push(`${stream.agentId} NOT IN (SELECT value FROM json_each(?))`);
+    args.push(JSON.stringify(elsewhere));
+  }
+  return { sql: predicates.join(" AND "), args };
 }
 
 function cursorOf(row: Row | undefined): Cursor | undefined {
@@ -321,7 +357,7 @@ export class OpenBotSource implements Source {
       const agents = agentsOf(db, known.has("projection_agents"));
       for (const stream of STREAMS) {
         if (stream.tables.every((table) => known.has(table)))
-          yield* this.stream(db, stream, { agents, sessionId: options?.sessionId });
+          yield* this.stream(db, stream, { ...options, agents });
       }
     } finally {
       db.close();
@@ -333,18 +369,20 @@ export class OpenBotSource implements Source {
     stream: Readonly<Stream>,
     scope: StreamScope,
   ): AsyncGenerator<Message> {
-    const { agents, sessionId } = scope;
+    const filter = conditions(db, stream, scope);
     let cursor: Cursor | undefined;
     while (true) {
       const args = [
-        ...(sessionId === undefined ? [] : [sessionId]),
+        ...filter.args,
         ...(cursor ? [cursor.sid, cursor.position, cursor.mid] : []),
         WINDOW,
       ];
-      const sql = pageSql(stream, sessionId !== undefined, cursor !== undefined);
+      const after = cursor ? ` AND (${stream.order}) > (?, ?, ?)` : "";
+      const sql = `SELECT ${stream.select} FROM ${stream.messages} ${stream.joins}
+        WHERE ${filter.sql}${after} ORDER BY ${stream.order} LIMIT ?`;
       const rows = db.prepare(sql).all(...args);
       for (const row of rows) {
-        const result = stream.toMessage(row, agents);
+        const result = stream.toMessage(row, scope.agents);
         if (result) yield result;
       }
       cursor = cursorOf(rows.at(-1));
