@@ -284,6 +284,26 @@ describe("claude resume", () => {
 });
 
 describe("codex resume", () => {
+  it("keeps the first two zstd frames while the third is still being written", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl.zst");
+    const frames = ["one", "two", "three"].map((message, index) => {
+      const payload = { type: "user_message", message };
+      return zstdCompressSync(jsonl([{ type: "event_msg", timestamp: at(index), payload }]));
+    });
+    const bytes = Buffer.concat(frames);
+    const reader = new CodexSource(base);
+
+    writeFileSync(path, bytes.subarray(0, -3));
+    const first = await reader.resume(path);
+    expect(first.messages.map((message) => message.blocks[0]?.text)).toEqual(["one", "two"]);
+
+    writeFileSync(path, bytes);
+    const next = await reader.resume(path, { position: first.position });
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["three"]);
+  });
+
   it("skips what a zstd rollout already handed out, though it decodes from the top", async () => {
     const base = root();
     const records = fixtures[1]?.records ?? [];

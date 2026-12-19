@@ -256,7 +256,7 @@ async function* frameWrites(path: string, highWaterMark?: number): AsyncGenerato
  * @param highWaterMark - Read size, when the caller wants small reads.
  * @returns {Readable} The bytes.
  */
-function zstdChunks(path: string, highWaterMark?: number): Readable {
+export function zstdChunks(path: string, highWaterMark?: number): Readable {
   return pipeline(
     Readable.from(frameWrites(path, highWaterMark)),
     createZstdDecompress({ finishFlush: constants.ZSTD_e_flush }),
