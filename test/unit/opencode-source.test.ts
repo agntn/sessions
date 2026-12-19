@@ -53,15 +53,48 @@ function database(
   }
 }
 
+function v2Database(): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);
+      CREATE TABLE session_message (
+        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT
+      );
+      CREATE TABLE session_part (
+        message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, time_created INTEGER, data TEXT,
+        PRIMARY KEY (message_id, ordinal)
+      );
+      INSERT INTO session_v2 VALUES ('shared', '/work/new'), ('new', '/elsewhere');
+      INSERT INTO session_message VALUES
+        ('m1', 'shared', 'user', 1, 100, '{"text":"question","files":[]}'),
+        ('m2', 'shared', 'assistant', 2, 100,
+          '{"model":{"id":"a","providerID":"b"},"tokens":{"input":10,"output":5,"reasoning":2},"content":[]}'),
+        ('m3', 'shared', 'idle', 3, 300, '{"outcome":"completed"}'),
+        ('m4', 'new', 'user', 1, 100, '{"text":"another prompt"}');
+      INSERT INTO session_part VALUES
+        ('m2', 'shared', 2, 'text', 200, '{"type":"text","text":"answer"}'),
+        ('m2', 'shared', 1, 'tool', 200,
+          '{"type":"tool","id":"c","name":"read","state":{"status":"completed","input":{},"content":[{"type":"text","text":"ok"}]}}'),
+        ('m2', 'shared', 0, 'reasoning', 200, '{"type":"reasoning","text":"idea"}');
+    `);
+  } finally {
+    db.close();
+  }
+}
+
 const text = (at: Pick<Part, "sid" | "rid" | "tc">, body: string): Part => ({
   pdata: JSON.stringify({ type: "text", text: body }),
   role: "user",
   ...at,
 });
 
-async function collect(source: Readonly<OpenCodeSource>): Promise<Message[]> {
+async function collect(
+  source: Readonly<OpenCodeSource>,
+  options?: Parameters<OpenCodeSource["read"]>[0],
+): Promise<Message[]> {
   const messages: Message[] = [];
-  for await (const message of source.read()) messages.push(message);
+  for await (const message of source.read(options)) messages.push(message);
   return messages;
 }
 
@@ -74,6 +107,71 @@ describe("OpenCodeSource", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("reads v2 prompts without parts and puts reply parts in ordinal order", async () => {
+    v2Database();
+    const source = new OpenCodeSource(dbPath);
+    const messages = await collect(source, { activeSince: 200 });
+    expect(messages).toMatchObject([
+      { role: "user", blocks: [{ text: "question" }], context: { cwd: "/work/new" } },
+      {
+        role: "assistant",
+        blocks: [{ type: "thinking", text: "idea" }],
+        model: { id: "a", provider: "b" },
+        usage: { input: 10, output: 7, reasoning: 2 },
+      },
+      {
+        blocks: [
+          { type: "tool_call", toolCallId: "c", toolName: "read", toolInput: "{}" },
+          { type: "tool_result", toolCallId: "c", text: '[{"type":"text","text":"ok"}]' },
+        ],
+      },
+      { blocks: [{ text: "answer" }] },
+    ]);
+    expect(messages.filter((message) => message.usage)).toHaveLength(1);
+    expect(
+      await source.summaryWindow(0, 1, { cwd: "/work", since: 200, until: 200 }),
+    ).toMatchObject({
+      total: 1,
+      sessions: [
+        { id: "shared", createdAt: 100, updatedAt: 200, messageCount: 4, snippetText: "question" },
+      ],
+    });
+  });
+
+  it("lists both generations but reads a migrated session only once", async () => {
+    database(
+      [
+        text({ sid: "shared", rid: 1, tc: 100 }, "question"),
+        text({ sid: "old", rid: 2, tc: 250 }, "legacy"),
+      ],
+      [
+        ["shared", "/old"],
+        ["old", "/work/old"],
+      ],
+    );
+    v2Database();
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.summaryWindow(0, 3)).toMatchObject({
+      total: 3,
+      sessions: [
+        { id: "old", snippetText: "legacy" },
+        { id: "shared", messageCount: 4, cwd: "/work/new" },
+        { id: "new", snippetText: "another prompt" },
+      ],
+    });
+    expect((await collect(source)).map((message) => message.sessionId)).toEqual([
+      "new",
+      "shared",
+      "shared",
+      "shared",
+      "shared",
+      "old",
+    ]);
+    expect(await collect(source, { sessionId: "old" })).toMatchObject([
+      { blocks: [{ text: "legacy" }], context: { cwd: "/work/old" } },
+    ]);
   });
 
   it("parses user text message with correct author", async () => {

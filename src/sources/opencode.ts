@@ -24,17 +24,70 @@ const SNIPPET_FILTER_SQL = INJECTED_PREFIXES.map(
 ).join("\n");
 const SNIPPET_FILTER_ARGS = INJECTED_PREFIXES.map((prefix) => `${prefix}*`);
 
-interface Boundary {
-  readonly timestamp: number;
-  readonly rowId: number;
+/**
+ * In v2 the prompt lives on the message itself. Only replies get parts.
+ * @param db - The read-only connection that owns both temporary views.
+ */
+function projectArchive(db: Readonly<DatabaseSync>): void {
+  const tables = new Set(
+    db
+      .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+      .all()
+      .map((row) => row.name),
+  );
+  const current = tables.has("session_v2");
+  const legacy = !current || tables.has("part");
+  const directories = [];
+  const parts = [];
+  if (current) {
+    directories.push("SELECT id, directory FROM session_v2");
+    parts.push(`
+      SELECT session_id, id AS message_id, time_created, seq, 0 AS ordinal,
+        type AS role, NULL AS metadata, 1 AS v2,
+        CASE WHEN json_valid(data) THEN json_object('type', 'text', 'text', json_extract(data, '$.text')) END AS data
+      FROM session_message WHERE type = 'user'
+      UNION ALL
+      SELECT p.session_id, m.id, p.time_created, m.seq, p.ordinal,
+        m.type, m.data, 1, p.data
+      FROM session_part p JOIN session_message m ON m.id = p.message_id
+      WHERE m.type = 'assistant'
+    `);
+  }
+  if (legacy) {
+    const legacyOnly = current ? "WHERE id NOT IN (SELECT id FROM session_v2)" : "";
+    directories.push(`SELECT id, directory FROM session ${legacyOnly}`);
+    parts.push(`
+      SELECT p.session_id, p.message_id, p.time_created, p.rowid AS seq, 0 AS ordinal,
+        CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END AS role,
+        m.data AS metadata, 0 AS v2, p.data
+      FROM part p JOIN message m ON m.id = p.message_id
+      ${
+        current
+          ? `WHERE NOT EXISTS (
+        SELECT 1 FROM session_message v2
+        WHERE v2.session_id = p.session_id AND v2.type IN ('user', 'assistant')
+      )`
+          : ""
+      }
+    `);
+  }
+  db.exec(`
+    CREATE TEMP VIEW directories AS ${directories.join(" UNION ALL ")};
+    CREATE TEMP VIEW parts AS ${parts.join(" UNION ALL ")};
+  `);
 }
 
-interface PartRow {
+interface Boundary {
+  readonly tc: number;
+  readonly rid: number;
+  readonly sid: string;
+  readonly ordinal: number;
+}
+
+interface PartRow extends Boundary {
   readonly pdata: string;
   readonly role: string;
-  readonly tc: number;
-  readonly sid: string;
-  readonly rid: number;
+  readonly v2: number;
   readonly cwd?: unknown;
   readonly model?: unknown;
   readonly provider?: unknown;
@@ -83,9 +136,10 @@ function reasoningApart(counts: Readonly<Record<string, number | undefined>>): b
 /**
  * A reply's `tokens`. OpenCode keeps the cache out of `input`.
  * @param tokens - Native `message.tokens`, as JSON text.
+ * @param v2 - OpenCode v2 counts reasoning separately.
  * @returns {Pick<Message, "usage">} `usage`, or nothing.
  */
-function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
+function openCodeUsage(tokens: unknown, v2: boolean): Pick<Message, "usage"> {
   const native = typeof tokens === "string" ? parseJsonRecord(tokens) : undefined;
   if (!native) return {};
   const cache = isRecord(native.cache) ? native.cache : {};
@@ -100,7 +154,7 @@ function openCodeUsage(tokens: unknown): Pick<Message, "usage"> {
   const { output, reasoning = 0 } = counts;
   return usageOf("assistant", {
     input: counts.input,
-    output: output !== undefined && reasoningApart(counts) ? output + reasoning : output,
+    output: output !== undefined && (v2 || reasoningApart(counts)) ? output + reasoning : output,
     cacheRead: counts.read,
     cacheWrite: counts.write,
     reasoning,
@@ -188,11 +242,12 @@ function currentToolResult(
   state: Readonly<Record<string, unknown>>,
   toolCallId: string,
 ): Block | undefined {
-  if (state.status === "completed" && state.output !== undefined) {
+  const { output = state.content } = state;
+  if (state.status === "completed" && output !== undefined) {
     return {
       type: "tool_result",
       toolCallId,
-      text: typeof state.output === "string" ? state.output : (JSON.stringify(state.output) ?? ""),
+      text: typeof output === "string" ? output : JSON.stringify(output),
       isError: false,
     };
   }
@@ -209,11 +264,12 @@ function currentToolResult(
 
 function currentToolPart(part: Readonly<Record<string, unknown>>): ParsedPart {
   const state = isRecord(part.state) ? part.state : {};
-  const toolCallId = scalarText(part.callID) ?? scalarText(part.callId) ?? "";
+  const toolCallId =
+    scalarText(part.callID) ?? scalarText(part.callId) ?? scalarText(part.id) ?? "";
   const blocks: Block[] = [
     {
       type: "tool_call",
-      toolName: scalarText(part.tool) ?? "",
+      toolName: scalarText(part.tool) ?? scalarText(part.name) ?? "",
       toolCallId,
       toolInput: toolInput(state),
     },
@@ -276,8 +332,8 @@ function partPage(
     args.push(reached);
   }
   if (boundary) {
-    predicates.push("(p.time_created > ? OR (p.time_created = ? AND p.rowid > ?))");
-    args.push(boundary.timestamp, boundary.timestamp, boundary.rowId);
+    predicates.push("(p.time_created, p.seq, p.session_id, p.ordinal) > (?, ?, ?, ?)");
+    args.push(boundary.tc, boundary.rid, boundary.sid, boundary.ordinal);
   }
   args.push(WINDOW);
   return {
@@ -299,7 +355,7 @@ function reachedSessions(since: number | undefined): {
 } {
   if (since === undefined) return { sql: "", args: [] };
   return {
-    sql: "AND p.session_id IN (SELECT session_id FROM part WHERE time_created >= ?)",
+    sql: "AND p.session_id IN (SELECT session_id FROM parts WHERE time_created >= ?)",
     args: [since],
   };
 }
@@ -316,7 +372,7 @@ function directorySessions(
 ): { readonly sql: string; readonly args: string[] } {
   if (cwd === undefined) return { sql: "", args: [] };
   const prefix = directoryPrefix(cwd);
-  const rows = db.prepare("SELECT id, directory FROM session").all();
+  const rows = db.prepare("SELECT id, directory FROM directories").all();
   const ids = (rows as unknown as readonly SessionRow[]).flatMap(({ id, directory }) =>
     typeof id === "string" && typeof directory === "string" && inDirectory(directory, prefix)
       ? [id]
@@ -341,7 +397,7 @@ function reach(db: Readonly<DatabaseSync>, since: number | undefined): Reach {
       `
       WITH sessions AS (
         SELECT session_id, MAX(time_created) >= ? AS reached, COUNT(*) AS parts
-        FROM part
+        FROM parts
         GROUP BY session_id
       )
       SELECT
@@ -423,7 +479,7 @@ export class OpenCodeSource implements Source {
       const message = this.messageFromRow(row);
       if (!message) continue;
       if (message.role === "assistant" && first.claim(row.mid)) {
-        Object.assign(message, openCodeUsage(row.tokens));
+        Object.assign(message, openCodeUsage(row.tokens, row.v2 === 1));
       }
       yield message;
     }
@@ -453,6 +509,7 @@ export class OpenCodeSource implements Source {
     const reached = reachedSessions(range?.since);
     const db = await openDatabase(this.dbPath);
     try {
+      projectArchive(db);
       const placed = directorySessions(db, range?.cwd);
       const rows = db
         .prepare(
@@ -461,8 +518,7 @@ export class OpenCodeSource implements Source {
             SELECT
               p.session_id AS sid,
               p.time_created AS timestamp,
-              p.rowid AS rowId,
-              CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END AS role,
+              p.role,
               CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END AS partType,
               CASE
                 WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'true' THEN 'true'
@@ -470,8 +526,7 @@ export class OpenCodeSource implements Source {
                 WHEN json_valid(p.data) AND json_type(p.data, '$.text') IN ('text', 'integer', 'real')
                   THEN CAST(json_extract(p.data, '$.text') AS TEXT)
               END AS textValue
-            FROM part p
-            JOIN message m ON p.message_id = m.id
+            FROM parts p
             WHERE p.time_created BETWEEN -8640000000000000 AND 8640000000000000
               ${reached.sql}
               ${placed.sql}
@@ -508,8 +563,7 @@ export class OpenCodeSource implements Source {
               FROM (
                 SELECT
                   p2.time_created AS timestamp,
-                  p2.rowid AS rowId,
-                  json_extract(m2.data, '$.role') AS role,
+                  p2.seq, p2.ordinal, p2.role,
                   json_extract(p2.data, '$.type') AS partType,
                   CASE
                     WHEN json_type(p2.data, '$.text') = 'true' THEN 'true'
@@ -517,11 +571,9 @@ export class OpenCodeSource implements Source {
                     WHEN json_type(p2.data, '$.text') IN ('text', 'integer', 'real')
                       THEN CAST(json_extract(p2.data, '$.text') AS TEXT)
                   END AS textValue
-                FROM part p2
-                JOIN message m2 ON p2.message_id = m2.id
+                FROM parts p2
                 WHERE p2.session_id = paged.sid
                   AND json_valid(p2.data)
-                  AND json_valid(m2.data)
               ) AS candidate
               WHERE candidate.role IN ('user', 'assistant')
                 AND candidate.partType = 'text'
@@ -530,10 +582,10 @@ export class OpenCodeSource implements Source {
               ORDER BY
                 CASE candidate.role WHEN 'user' THEN 0 ELSE 1 END,
                 candidate.timestamp,
-                candidate.rowId
+                candidate.seq, candidate.ordinal
               LIMIT 1
             ) AS snippetText,
-            (SELECT directory FROM session WHERE id = paged.sid) AS cwd,
+            (SELECT directory FROM directories WHERE id = paged.sid) AS cwd,
             totals.total
           FROM totals
           LEFT JOIN paged ON TRUE
@@ -573,6 +625,7 @@ export class OpenCodeSource implements Source {
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
     const db = await openDatabase(this.dbPath);
     try {
+      projectArchive(db);
       const reached = reach(db, options?.activeSince);
       if (reached.empty) return;
       let boundary: Boundary | undefined;
@@ -584,20 +637,19 @@ export class OpenCodeSource implements Source {
             `
     SELECT
       p.data as pdata,
-      json_extract(m.data, '$.role') as role,
-      json_extract(m.data, '$.modelID') as model,
-      json_extract(m.data, '$.providerID') as provider,
-      json_extract(m.data, '$.tokens') as tokens,
-      p.message_id as mid,
+      p.role, p.v2,
+      json_extract(p.metadata, CASE p.v2 WHEN 1 THEN '$.model.id' ELSE '$.modelID' END) as model,
+      json_extract(p.metadata, CASE p.v2 WHEN 1 THEN '$.model.providerID' ELSE '$.providerID' END) as provider,
+      json_extract(p.metadata, '$.tokens') as tokens,
+      p.v2 || ':' || p.message_id as mid,
       p.time_created as tc,
       p.session_id as sid,
-      p.rowid as rid,
+      p.seq as rid, p.ordinal,
       s.directory as cwd
-    FROM part p
-    JOIN message m ON p.message_id = m.id
-    LEFT JOIN session s ON s.id = p.session_id
+    FROM parts p
+    LEFT JOIN directories s ON s.id = p.session_id
     ${whereSql}
-    ORDER BY p.time_created, p.rowid
+    ORDER BY p.time_created, p.seq, p.session_id, p.ordinal
     LIMIT ?
   `,
           )
@@ -606,7 +658,7 @@ export class OpenCodeSource implements Source {
 
         const last = rows.at(-1);
         if (!last) break;
-        boundary = { timestamp: last.tc, rowId: last.rid };
+        boundary = last;
 
         yield* this.messagesOf(rows, { reached, first });
       }
