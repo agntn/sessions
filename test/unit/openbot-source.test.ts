@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import type { Message } from "../../src/core/types.ts";
+import type { Message, SourceReadOptions } from "../../src/core/types.ts";
 import { OpenBotSource } from "../../src/sources/openbot.ts";
 
 const THREADS = `
@@ -86,9 +86,12 @@ const AGENTS = [
   `INSERT INTO projection_turns VALUES ('turn-1', '${THREAD}', 'ps-1', 'completed', 't', NULL, 1)`,
 ];
 
-async function collect(source: Readonly<OpenBotSource>, sessionId?: string): Promise<Message[]> {
+async function collect(
+  source: Readonly<OpenBotSource>,
+  options?: SourceReadOptions,
+): Promise<Message[]> {
   const messages: Message[] = [];
-  for await (const message of source.read(sessionId ? { sessionId } : undefined)) {
+  for await (const message of source.read(options)) {
     messages.push(message);
   }
   return messages;
@@ -244,7 +247,10 @@ describe("OpenBotSource agent threads", () => {
     );
     database(THREADS, [...AGENTS, ...rows]);
 
-    const messages = await collect(new OpenBotSource(dbPath));
+    const messages = await collect(new OpenBotSource(dbPath), {
+      cwd: "/work",
+      activeSince: Date.parse("2026-11-01"),
+    });
 
     expect(messages).toHaveLength(1003);
     expect(new Set(messages.map((message) => message.blocks[0]?.text)).size).toBe(1003);
@@ -331,6 +337,41 @@ describe("OpenBotSource team channels", () => {
     });
   });
 
+  it("keeps whole active conversations and rules out only known workspaces", async () => {
+    const early = "2026-11-02T08:00:00.000Z";
+    const late = "2026-11-02T09:00:00.123Z";
+    const activeSince = Date.parse(late);
+    const prompt = { id: "q", author: "user", text: "Ready?", createdAt: early };
+    const reply = { id: "a", author: "assistant", text: "Yes", createdAt: late };
+    database(`${THREADS}${CHANNELS}`, [
+      ...AGENTS,
+      `UPDATE projection_agents SET agent_json = ${json({ workspacePath: "/work/app/src" })}
+       WHERE agent_id = 'agent-1'`,
+      threadRow(0, prompt),
+      threadRow(1, reply),
+      channel,
+      channelRow(1, { id: "q", message: prompt }),
+      channelRow(2, { id: "a", message: reply }),
+      channelRow(3, {
+        id: "draft",
+        superseded: true,
+        message: { ...reply, createdAt: "2026-11-03T00:00:00Z" },
+      }),
+    ]);
+    const source = new OpenBotSource(dbPath);
+    const messages = await collect(source, { activeSince, cwd: "/work/app" });
+    expect(messages.map((m) => [m.sessionId, m.timestamp])).toEqual([
+      [THREAD, Date.parse(early)],
+      [THREAD, activeSince],
+      [CHANNEL, Date.parse(early)],
+      [CHANNEL, activeSince],
+    ]);
+    const other = await collect(source, { cwd: "/work/ap" });
+    expect(other.map((m) => m.sessionId)).toEqual([CHANNEL, CHANNEL]);
+    expect(await collect(source, { activeSince: activeSince + 1 })).toEqual([]);
+    expect(await collect(source, { sessionId: THREAD, cwd: "/other", activeSince })).toEqual([]);
+  });
+
   it("reads only the requested session", async () => {
     database(`${THREADS}${CHANNELS}`, [
       ...AGENTS,
@@ -349,13 +390,13 @@ describe("OpenBotSource team channels", () => {
     ]);
     const source = new OpenBotSource(dbPath);
 
-    expect((await collect(source, CHANNEL)).map((message) => message.blocks[0]?.text)).toEqual([
-      "channel",
-    ]);
-    expect((await collect(source, THREAD)).map((message) => message.blocks[0]?.text)).toEqual([
-      "thread",
-    ]);
-    expect(await collect(source, "missing")).toEqual([]);
+    expect(
+      (await collect(source, { sessionId: CHANNEL })).map((message) => message.blocks[0]?.text),
+    ).toEqual(["channel"]);
+    expect(
+      (await collect(source, { sessionId: THREAD })).map((message) => message.blocks[0]?.text),
+    ).toEqual(["thread"]);
+    expect(await collect(source, { sessionId: "missing" })).toEqual([]);
   });
 
   it("still reads threads from a database without channels", async () => {
