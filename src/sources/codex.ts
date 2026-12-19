@@ -544,9 +544,9 @@ class JsonlNormalizer {
     if (!repeat) this.hold.count(codexUsage(info.last_token_usage).usage);
   }
 
-  /** A skipped turn can change the model, not the session header. */
+  /** A fork's first ordinal still counts after a seek. */
   skip(): void {
-    this.copy = undefined;
+    if (this.copy?.until === undefined) this.copy = undefined;
     this.model = {};
     this.lastCount = undefined;
     this.total = undefined;

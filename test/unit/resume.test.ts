@@ -511,6 +511,30 @@ describe("codex resume", () => {
     expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["go"]);
   });
 
+  it("skips the rest of the parent's messages after seeking into a fork", async () => {
+    const base = root();
+    const path = join(base, "rollout-2026-03-10T10-00-00-abc.jsonl");
+    const reader = new CodexSource(base);
+    const say = (ordinal: number, message: string) => ({
+      type: "event_msg",
+      timestamp: at(ordinal),
+      ordinal,
+      payload: { type: "user_message", message },
+    });
+    const header = {
+      type: "session_meta",
+      ordinal: 0,
+      payload: { id: "abc", forked_from_id: "parent", subagent_history_start_ordinal: 3 },
+    };
+    writeFileSync(path, jsonl([header, say(1, "x".repeat(300_000))]));
+    const end = await reader.resume(path, { from: "end" });
+
+    appendFileSync(path, jsonl([say(2, "parent"), say(3, "child")]));
+    const next = await reader.resume(path, { position: end.position });
+    expect(next.restarted).toBe(false);
+    expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(["child"]);
+  });
+
   it.each([".jsonl", ".jsonl.zst"])(
     "forgets the model and the copy unread lines of a %s rollout may have ended",
     async (extension) => {
