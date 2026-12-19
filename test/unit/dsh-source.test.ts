@@ -200,6 +200,85 @@ describe("DshSource", () => {
     expect(empty?.usage).toBeUndefined();
   });
 
+  it("counts retries on the one visible reply, including in the record hook", async () => {
+    const step = { turn: 1, step: 6 };
+    const chunk = (usage: Event) => ({ type: "chunk", time: AT, chunk: { type: "usage", usage } });
+    const first = chunk({ inputTokens: 11, outputTokens: 2, cacheReadTokens: 3 });
+    const last = { inputTokens: 13, outputTokens: 3, reasoningTokens: 1 };
+    writeLog({ id: "retry" }, [
+      event(1, "assistant/attempt", { ...step, stream: [chunk(last), first] }),
+      event(2, "llm/retry-started", step),
+      event(3, "compaction/summary", { ...step, usage: last }),
+      event(4, "assistant/attempt", { ...step, stream: [] }),
+      event(5, "llm/retry-started", step),
+      reply(6, [{ type: "text", text: "done" }], last),
+    ]);
+
+    const hooks: unknown[] = [];
+    const messages = await read({
+      onRecord: ({ message }) => {
+        if (message) hooks.push(message.usage);
+      },
+    });
+    const total = { input: 24, output: 5, cache: { read: 3 }, reasoning: 1 };
+    expect(messages.map((message) => message.usage)).toEqual([total]);
+    expect(hooks).toEqual([total]);
+  });
+
+  it("adds successive attempts to the final stream sample and stops at that step", async () => {
+    const step = { turn: 1, step: 1 };
+    const chunk = (inputTokens: number) => ({
+      type: "chunk",
+      time: AT,
+      chunk: { type: "usage", usage: { inputTokens, outputTokens: 1 } },
+    });
+    writeLog({ id: "streams" }, [
+      event(1, "assistant/attempt", { ...step, stream: [chunk(2)] }),
+      event(2, "llm/retry-started", step),
+      event(3, "assistant/attempt", { ...step, stream: [chunk(3)] }),
+      event(4, "llm/retry-started", step),
+      event(5, "assistant/message", {
+        ...step,
+        message: { content: [{ type: "text", text: "ok" }] },
+        stream: [chunk(5)],
+      }),
+      reply(6, [{ type: "text", text: "next" }]),
+    ]);
+
+    expect((await read()).map((message) => message.usage)).toEqual([
+      { input: 10, output: 3 },
+      undefined,
+    ]);
+  });
+
+  it("leaves an abandoned step's tokens out of the next reply", async () => {
+    const step = { turn: 1, step: 1 };
+    const usage = { inputTokens: 11, outputTokens: 2 };
+    const stream = [{ type: "chunk", time: AT, chunk: { type: "usage", usage } }];
+    writeLog({ id: "abandoned" }, [
+      event(1, "assistant/attempt", { ...step, stream }),
+      event(2, "llm/retry-started", step),
+      reply(3, [{ type: "text", text: "next" }]),
+    ]);
+
+    expect((await read()).map((message) => message.usage)).toEqual([undefined]);
+  });
+
+  it.each([
+    { turn: 2, step: 3 },
+    { turn: 1, step: 4 },
+  ])("replaces a sample despite an unrelated retry at $turn/$step", async (other) => {
+    const usage = { inputTokens: 11, outputTokens: 2 };
+    const stream = [{ type: "chunk", time: AT, chunk: { type: "usage", usage } }];
+    writeLog({ id: "replace" }, [
+      event(1, "assistant/attempt", { turn: 1, step: 3, stream }),
+      event(2, "llm/retry-started", other),
+      reply(3, [{ type: "text", text: "done" }], { inputTokens: 13, outputTokens: 3 }),
+    ]);
+
+    expect((await read()).map((message) => message.usage)).toEqual([{ input: 13, output: 3 }]);
+  });
+
   it("names injected context after its kind, so only typed prompts read as the user", async () => {
     writeLog({ id: "session-a" }, [
       prompt(1, "solve it"),
