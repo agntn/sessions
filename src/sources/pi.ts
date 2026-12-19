@@ -192,6 +192,16 @@ function settledHeader(
  * @returns {TranscriptHeader} Its session id and header directory.
  */
 function transcriptHeader(path: string): TranscriptHeader {
+  return scanHeader(path, "archive") ?? { sessionId: sessionIdFromPath(path) };
+}
+
+/**
+ * A live transcript can grow mid-record. Leave that line for the next read.
+ * @param path - Transcript path.
+ * @param mode - Only an archive can end a record at EOF.
+ * @returns {TranscriptHeader | undefined} The first settled header, if any.
+ */
+function scanHeader(path: string, mode: "archive" | "live"): TranscriptHeader | undefined {
   const stem = sessionIdFromPath(path);
   const fd = openSync(path, "r");
   try {
@@ -207,8 +217,9 @@ function transcriptHeader(path: string): TranscriptHeader {
         if (settled) return settled;
       }
     }
+    if (mode === "live") return undefined;
     const entry = parseJsonRecord(pending + decoder.end());
-    return (entry && settledHeader(entry, stem)) ?? { sessionId: stem };
+    return entry && settledHeader(entry, stem);
   } finally {
     closeSync(fd);
   }
@@ -412,7 +423,7 @@ export class PiSource implements Source {
       return message ? [message] : [];
     };
     const skip = (): void => {
-      header ??= transcriptHeader(file.path);
+      header ??= scanHeader(file.path, "live");
     };
     return { take, skip, save: () => ({ ...header }), header: () => header };
   }
