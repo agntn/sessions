@@ -23,7 +23,7 @@ function flat(usage: CountView): FlatCounts {
  * @param right - The request it takes on.
  * @returns {Usage | undefined} The sum.
  */
-function added(left: CountView, right: CountView): Usage | undefined {
+export function added(left: CountView, right: CountView): Usage | undefined {
   const [a, b] = [flat(left), flat(right)];
   return usageFrom({
     input: a.input + b.input,

@@ -2,9 +2,17 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Participant, Source, SourceReadOptions } from "../core/types.ts";
+import type {
+  Block,
+  Message,
+  Participant,
+  Source,
+  SourceReadOptions,
+  Usage,
+} from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { isRecord, jsonlLines, modelOf, parseJsonRecord, scalarText, usageOf } from "./parsing.ts";
+import { added } from "./usage.ts";
 
 type Native = Readonly<Record<string, unknown>>;
 type RecordHook = SourceReadOptions["onRecord"];
@@ -155,12 +163,18 @@ function resultBlocks(message: Native): Block[] {
   ];
 }
 
-/**
- * Disjoint counts, reasoning already inside the output.
- * @param usage - Native `TokenUsage`.
- * @returns {Pick<Message, "usage">} `usage`, or nothing.
- */
-function dshUsage(usage: unknown): Pick<Message, "usage"> {
+function streamUsage(stream: unknown): unknown {
+  if (!Array.isArray(stream)) return undefined;
+  for (let i = stream.length - 1; i >= 0; i--) {
+    const item = record(stream[i]);
+    if (item.type !== "chunk") continue;
+    const chunk = record(item.chunk);
+    if (chunk.type === "usage") return chunk.usage;
+  }
+  return undefined;
+}
+
+function dshUsage(usage: unknown): Usage | undefined {
   const counts = record(usage);
   return usageOf("assistant", {
     input: counts.inputTokens,
@@ -168,7 +182,54 @@ function dshUsage(usage: unknown): Pick<Message, "usage"> {
     cacheRead: counts.cacheReadTokens,
     cacheWrite: counts.cacheWriteTokens,
     reasoning: counts.reasoningTokens,
-  });
+  }).usage;
+}
+
+/** A retry keeps the tokens. Only the reply gets a voice. */
+class StepUsage {
+  private turn?: number;
+  private step?: number;
+  private pending?: Usage;
+  private retries?: Usage;
+
+  private total(): Usage | undefined {
+    if (!this.retries) return this.pending;
+    return this.pending ? added(this.retries, this.pending) : this.retries;
+  }
+
+  take(entry: Native): Usage | undefined {
+    const data = record(entry.data);
+    const same = this.turn === data.turn && this.step === data.step;
+    if (entry.type === "llm/retry-started" && same) {
+      this.retries = this.total();
+      this.pending = undefined;
+    }
+    if (entry.type === "turn/end") this.reset();
+    if (entry.type !== "assistant/attempt" && entry.type !== "assistant/message") return undefined;
+    if (!same) this.reset();
+    return this.settle(entry.type, data);
+  }
+
+  private reset(): void {
+    this.pending = undefined;
+    this.retries = undefined;
+  }
+
+  private settle(type: string, data: Native): Usage | undefined {
+    if (type === "assistant/attempt") {
+      if (typeof data.turn !== "number" || typeof data.step !== "number") return undefined;
+      this.turn = data.turn;
+      this.step = data.step;
+      const sample = streamUsage(data.stream);
+      if (sample !== undefined) this.pending = dshUsage(sample);
+      return undefined;
+    }
+    const sample = data.usage ?? streamUsage(data.stream);
+    if (sample !== undefined) this.pending = dshUsage(sample);
+    const usage = this.total();
+    this.reset();
+    return usage;
+  }
 }
 
 /**
@@ -201,7 +262,7 @@ function nativeTime(value: unknown): number | undefined {
 }
 
 /** The parts of a message that come from one native event. */
-type Draft = Pick<Message, "role" | "blocks" | "author" | "model" | "usage">;
+type Draft = Pick<Message, "role" | "blocks" | "author" | "model">;
 
 /** Reads DeepSeek Harness session logs, one per session or subagent run. */
 export class DshSource implements Source {
@@ -230,12 +291,6 @@ export class DshSource implements Source {
     return transcript.delegated ? BOT : this.user;
   }
 
-  /**
-   * Model turns only. `assistant/attempt` repeats what `assistant/message` commits.
-   * @param entry - Native event.
-   * @param transcript - What the log shares.
-   * @returns {Draft | undefined} The message parts, or nothing.
-   */
   private draft(entry: Native, transcript: Readonly<Transcript>): Draft | undefined {
     const data = record(entry.data);
     switch (entry.type) {
@@ -252,7 +307,6 @@ export class DshSource implements Source {
           blocks: contentBlocks(record(data.message).content),
           author: BOT,
           ...modelOf("assistant", { id: source.model, provider: source.provider }),
-          ...dshUsage(data.usage),
         };
       }
       case "tool/result":
@@ -288,10 +342,13 @@ export class DshSource implements Source {
     path: string,
     onRecord: RecordHook,
   ): AsyncGenerator<Message> {
+    const counts = new StepUsage();
     for await (const line of jsonlLines(path)) {
       const entry = parseJsonRecord(line);
       if (!entry) continue;
+      const usage = counts.take(entry);
       const message = this.message(entry, transcript);
+      if (message && usage) message.usage = usage;
       onRecord?.({
         source: this.name,
         sessionId: transcript.sessionId,
