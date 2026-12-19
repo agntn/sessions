@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -373,6 +373,35 @@ describe("pi resume", () => {
 });
 
 describe("claude resume", () => {
+  it("starts over when a replacement keeps the same tail during a seek", async () => {
+    const base = root();
+    const path = join(base, "project", "chat.jsonl");
+    mkdirSync(dirname(path), { recursive: true });
+    const reader = new ClaudeSource(base);
+    const turn = (cwd?: string) => ({
+      type: "user",
+      timestamp: at(1),
+      cwd,
+      message: { content: "go" },
+    });
+    const tail = { noise: "x".repeat(300_000) };
+    writeFileSync(path, jsonl([turn("/a"), tail]));
+    writeFileSync(`${path}.next`, jsonl([turn("/b"), tail]));
+
+    const parse = JSON.parse;
+    vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
+      renameSync(`${path}.next`, path);
+      return parse(text) as unknown;
+    });
+    const end = await reader.resume(path, { from: "end" });
+    appendFileSync(path, jsonl([turn()]));
+    const read = await reader.resume(path, { position: end.position });
+
+    expect(read.restarted).toBe(true);
+    expect(read.messages.map((message) => message.context?.cwd)).toEqual(["/b", "/b"]);
+    expect(read.messages).toEqual(await readAll(reader));
+  });
+
   it("inherits the last directory only if the end seek read every record", async () => {
     const base = root();
     const path = join(base, "chat.jsonl");
