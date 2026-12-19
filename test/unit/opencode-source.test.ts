@@ -174,6 +174,60 @@ describe("OpenCodeSource", () => {
     ]);
   });
 
+  it.each([
+    ["session_part", ["old"]],
+    ["message", ["shared", "new"]],
+  ] as const)("reads the complete schema when %s is missing", async (missing, expected) => {
+    database([text({ sid: "old", rid: 1, tc: 100 }, "legacy")]);
+    v2Database();
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`DROP TABLE ${missing}`);
+    } finally {
+      db.close();
+    }
+
+    const source = new OpenCodeSource(dbPath);
+    const page = await source.summaryWindow(0, 3);
+    expect(page.sessions.map((session) => session.id)).toEqual(expected);
+    expect(new Set((await collect(source)).map((message) => message.sessionId))).toEqual(
+      new Set(expected),
+    );
+  });
+
+  it("reports an incomplete archive instead of listing it as empty", async () => {
+    database([]);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("DROP TABLE message");
+    } finally {
+      db.close();
+    }
+    const source = new OpenCodeSource(dbPath);
+    await expect(collect(source)).rejects.toThrow("No complete OpenCode session schema");
+    await expect(source.summaryWindow(0, 1)).rejects.toThrow("No complete OpenCode session schema");
+  });
+
+  it("keeps the old transcript until the v2 reply has a part", async () => {
+    database([text({ sid: "shared", rid: 1, tc: 100 }, "legacy")], [["shared", "/old"]]);
+    v2Database();
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("DELETE FROM session_message WHERE type = 'user'; DELETE FROM session_part;");
+    } finally {
+      db.close();
+    }
+
+    const source = new OpenCodeSource(dbPath);
+    expect(await collect(source)).toMatchObject([
+      { blocks: [{ text: "legacy" }], context: { cwd: "/old" } },
+    ]);
+    expect(await source.summaryWindow(0, 1, { cwd: "/old" })).toMatchObject({
+      total: 1,
+      sessions: [{ id: "shared", snippetText: "legacy", cwd: "/old" }],
+    });
+  });
+
   it("parses user text message with correct author", async () => {
     database([
       {
@@ -751,7 +805,9 @@ describe("OpenCodeSource", () => {
     new DatabaseSync(dbPath).close();
     close.mockClear();
 
-    await expect(collect(new OpenCodeSource(dbPath))).rejects.toThrow("no such table");
+    await expect(collect(new OpenCodeSource(dbPath))).rejects.toThrow(
+      "No complete OpenCode session schema",
+    );
 
     expect(close).toHaveBeenCalledTimes(1);
   });

@@ -35,13 +35,16 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
       .all()
       .map((row) => row.name),
   );
-  const current = tables.has("session_v2");
-  const legacy = !current || tables.has("part");
+  const current = ["session_v2", "session_message", "session_part"].every((name) =>
+    tables.has(name),
+  );
+  const legacy = ["session", "message", "part"].every((name) => tables.has(name));
+  if (!current && !legacy) throw new Error("No complete OpenCode session schema found.");
   const directories = [];
   const parts = [];
   if (current) {
-    directories.push("SELECT id, directory FROM session_v2");
-    parts.push(`
+    db.exec(`
+      CREATE TEMP VIEW current_parts AS
       SELECT session_id, id AS message_id, time_created, seq, 0 AS ordinal,
         type AS role, NULL AS metadata, 1 AS v2,
         CASE WHEN json_valid(data) THEN json_object('type', 'text', 'text', json_extract(data, '$.text')) END AS data
@@ -50,25 +53,30 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
       SELECT p.session_id, m.id, p.time_created, m.seq, p.ordinal,
         m.type, m.data, 1, p.data
       FROM session_part p JOIN session_message m ON m.id = p.message_id
-      WHERE m.type = 'assistant'
+      WHERE m.type = 'assistant';
+
+      CREATE TEMP VIEW current_sessions AS
+      SELECT id, directory FROM session_v2 s
+      WHERE EXISTS (SELECT 1 FROM current_parts p WHERE p.session_id = s.id);
     `);
+    directories.push(
+      legacy
+        ? "SELECT id, directory FROM current_sessions"
+        : "SELECT id, directory FROM session_v2",
+    );
+    parts.push("SELECT * FROM current_parts");
   }
   if (legacy) {
-    const legacyOnly = current ? "WHERE id NOT IN (SELECT id FROM session_v2)" : "";
-    directories.push(`SELECT id, directory FROM session ${legacyOnly}`);
+    const legacyOnly = current
+      ? "WHERE NOT EXISTS (SELECT 1 FROM current_sessions WHERE id = s.id)"
+      : "";
+    directories.push(`SELECT id, directory FROM session s ${legacyOnly}`);
     parts.push(`
       SELECT p.session_id, p.message_id, p.time_created, p.rowid AS seq, 0 AS ordinal,
         CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END AS role,
         m.data AS metadata, 0 AS v2, p.data
       FROM part p JOIN message m ON m.id = p.message_id
-      ${
-        current
-          ? `WHERE NOT EXISTS (
-        SELECT 1 FROM session_message v2
-        WHERE v2.session_id = p.session_id AND v2.type IN ('user', 'assistant')
-      )`
-          : ""
-      }
+      ${current ? "WHERE NOT EXISTS (SELECT 1 FROM current_sessions WHERE id = p.session_id)" : ""}
     `);
   }
   db.exec(`
