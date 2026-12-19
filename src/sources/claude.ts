@@ -430,7 +430,13 @@ export class ClaudeSource implements Source {
       });
       return message ? [message] : [];
     };
-    return { take, save: () => ({ ...(cwd && { cwd }), ...(counted && { counted }) }) };
+    return {
+      take,
+      skip: () => {
+        cwd = undefined;
+      },
+      save: () => ({ ...(cwd && { cwd }), ...(counted && { counted }) }),
+    };
   }
 
   private async *readFile(file: SessionFile, onRecord?: RecordHook): AsyncGenerator<Message> {

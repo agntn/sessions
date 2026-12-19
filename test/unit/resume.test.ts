@@ -283,6 +283,7 @@ describe.each(fixtures)("$name resume", ({ source, file, records }) => {
     const after = await resume(reader, path, { position: end.position });
 
     const { model: _unread, ...message } = (await readAll(reader)).at(-1) ?? {};
+    if (reader.name === "claude") delete message.context;
     expect(end).toMatchObject({ messages: [], restarted: false });
     expect(parsed).toBeLessThan(history.length / 2);
     expect(after.restarted).toBe(false);
@@ -368,6 +369,31 @@ describe("pi resume", () => {
 });
 
 describe("claude resume", () => {
+  it("inherits the last directory only if the end seek read every record", async () => {
+    const base = root();
+    const path = join(base, "chat.jsonl");
+    const reader = new ClaudeSource(base);
+    const turn = (cwd?: string) => ({
+      type: "user",
+      timestamp: at(1),
+      cwd,
+      message: { content: "go" },
+    });
+
+    for (const size of [0, 300_000]) {
+      writeFileSync(path, jsonl([turn("/a"), { noise: "x".repeat(size) }, turn("/b")]));
+      const end = await reader.resume(path, { from: "end" });
+      appendFileSync(path, jsonl([turn(), turn("/c"), turn()]));
+      const read = await reader.resume(path, { position: end.position });
+
+      expect(read.messages.map((message) => message.context?.cwd)).toEqual([
+        size === 0 ? "/b" : undefined,
+        "/c",
+        "/c",
+      ]);
+    }
+  });
+
   it("starts over when the file shrank past the position but kept what it covered", async () => {
     const base = root();
     const path = join(base, "project", "chat.jsonl");
