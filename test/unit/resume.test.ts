@@ -809,7 +809,7 @@ describe("gemini resume", () => {
     },
   );
 
-  it("flags a missing end until the chat is readable, even if a reply arrives meanwhile", async () => {
+  it("flags a pending end before reusing it would skip a new reply", async () => {
     const base = root();
     const path = join(base, "project", "chats", "chat.json");
     mkdirSync(dirname(path), { recursive: true });
@@ -824,11 +824,12 @@ describe("gemini resume", () => {
     const user = { type: "user", content: "hi" };
     const reply = { type: "gemini", content: "hello" };
     writeFileSync(path, JSON.stringify({ messages: [user, reply] }));
-    const end = await reader.resume(path, { position: retry.position });
-    expect(end.pendingEnd).toBeUndefined();
-    expect(end.messages).toEqual([]);
     const replay = await reader.resume(path);
     expect(replay.messages.map((message) => message.blocks[0]?.text)).toEqual(["hi", "hello"]);
+
+    const skip = await reader.resume(path, { position: retry.position });
+    expect(skip).toMatchObject({ messages: [], restarted: false });
+    expect(skip.pendingEnd).toBeUndefined();
   });
 
   it("can follow an empty chat right away", async () => {

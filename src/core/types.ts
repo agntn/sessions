@@ -143,11 +143,11 @@ export interface SourceResumeOptions {
 export interface SourceFileRead {
   /** All of it in one array. A cold file streams better through `read()`. */
   readonly messages: Message[];
-  /** Opaque. Hand it back to the next read of this file and keep nothing else. */
+  /** Reusing a pending position skips the first readable snapshot. */
   readonly position: string;
   /** The file no longer matched the position, so this read went back to the top. */
   readonly restarted: boolean;
-  /** The next readable snapshot still counts as history. */
+  /** No readable end yet. Omit `position` to keep intervening replies. */
   readonly pendingEnd?: true;
 }
 
