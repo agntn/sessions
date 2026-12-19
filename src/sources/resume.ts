@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { pipeline, type Readable } from "node:stream";
-import { createZstdDecompress } from "node:zlib";
 import type { Message, SourceFileRead, SourceRecord } from "../core/types.ts";
-import { isRecord, parseJsonRecord } from "./parsing.ts";
+import { isRecord, parseJsonRecord, zstdChunks } from "./parsing.ts";
 
 /** Bytes before a position that must still match. Harnesses append, so the rest isn't rehashed. */
 const GUARD_BYTES = 64;
@@ -186,8 +184,9 @@ class FileLines {
 
   /** @yields {string} Each complete line after the position. */
   async *lines(): AsyncGenerator<string> {
-    const file = createReadStream(this.path, { start: this.split.at });
-    const input: Readable = this.zstd() ? pipeline(file, createZstdDecompress(), () => {}) : file;
+    const input = this.zstd()
+      ? zstdChunks(this.path)
+      : createReadStream(this.path, { start: this.split.at });
     try {
       for await (const chunk of input as AsyncIterable<Buffer>) {
         this.split.chunk = chunk;
