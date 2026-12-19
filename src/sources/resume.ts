@@ -72,8 +72,9 @@ export function savedText(state: unknown, key: string): string | undefined {
  * @returns {string} The opaque position.
  */
 function encodePosition(position: Readonly<FilePosition>): string {
-  const { revisit, ...saved } = position;
-  const data = revisit ? { ...saved, offset: undefined, revisit: saved.offset } : saved;
+  const data = position.revisit
+    ? { ...position, offset: undefined, revisit: position.offset }
+    : position;
   return Buffer.from(JSON.stringify(data)).toString("base64url");
 }
 
@@ -85,11 +86,11 @@ function encodePosition(position: Readonly<FilePosition>): string {
 function decodePosition(text: string | undefined): FilePosition | undefined {
   const value = parseJsonRecord(Buffer.from(text ?? "", "base64url").toString("utf8"));
   if (!value || typeof value.guard !== "string") return undefined;
-  const revisit = value.offset === undefined;
-  const offset = revisit ? value.revisit : value.offset;
+  const offset = value.offset === undefined ? value.revisit : value.offset;
   if (!isOffset(offset)) return undefined;
   const size = isOffset(value.size) ? value.size : undefined;
   const pending = value.pending === true && offset === size;
+  const revisit = value.revisit === undefined ? undefined : value.offset === undefined;
   return { offset, guard: value.guard, size, pending, revisit, state: value.state };
 }
 
@@ -281,7 +282,7 @@ async function readLines(
     messages.push(...state.take(line));
   }
   messages.push(...(state.end?.() ?? []));
-  const next = encodePosition({ ...lines.end(), revisit: Boolean(revisit), state: state.save() });
+  const next = saveLines({ ...lines.end(), revisit: Boolean(revisit) }, state);
   return { held: lines.held, read: { messages, position: next } };
 }
 
@@ -355,12 +356,17 @@ async function plainEnd(path: string, opening: FilePosition): Promise<FilePositi
 }
 
 /**
- * @param state - Parser at the last opening line.
- * @returns {boolean} Whether a later line can call for the missing history.
+ * Only parsers that can look back need to say when they're done.
+ * @param position - Where the read stopped.
+ * @param state - Parser at that boundary.
+ * @returns {string} The next position.
  */
-function skipHistory(state: LineState): boolean {
-  state.skip?.();
-  return state.revisit !== undefined;
+function saveLines(position: Readonly<FilePosition>, state: LineState): string {
+  return encodePosition({
+    ...position,
+    revisit: state.revisit && position.revisit,
+    state: state.save(),
+  });
 }
 
 /**
@@ -382,13 +388,15 @@ async function seekLines(path: string, state: LineState): Promise<SourceFileRead
   const opening = lines.end();
   const end = zstd ? opening : await plainEnd(path, opening);
   const skipped = head > HEAD_BYTES || end.offset > opening.offset;
-  const revisit = skipped ? skipHistory(state) : false;
-  const position = encodePosition({ ...end, revisit, state: state.save() });
+  if (skipped) state.skip?.();
+  const position = saveLines({ ...end, revisit: skipped }, state);
   return { messages: [], position, restarted: false };
 }
 
 /** The caller's options and a parser factory. */
 interface LinesResume extends SourceResumeOptions {
+  /** Old seeks never said whether the parser saw the whole file. */
+  readonly revisitLegacy?: boolean;
   /** Builds the parser from a saved state, or a fresh one. */
   readonly open: (state: unknown, onRecord?: (record: SourceRecord) => void) => LineState;
 }
@@ -406,6 +414,17 @@ export function resumeLines(path: string, options: LinesResume): Promise<SourceF
     : linesPast(path, options);
 }
 
+/**
+ * Inside the opening even an old seek saw every complete line.
+ * @param options - Position and parser options.
+ * @returns {FilePosition | undefined} The boundary to check against the file.
+ */
+function linePosition(options: LinesResume): FilePosition | undefined {
+  const saved = decodePosition(options.position);
+  if (!options.revisitLegacy || !saved || saved.revisit !== undefined) return saved;
+  return saved.offset > HEAD_BYTES ? { ...saved, revisit: true } : saved;
+}
+
 function canRestartLate(path: string, position: FilePosition | undefined): boolean {
   if (!position) return false;
   return position.revisit === true || path.endsWith(".zst");
@@ -421,7 +440,7 @@ function canRestartLate(path: string, position: FilePosition | undefined): boole
  * @returns {Promise<SourceFileRead>} New messages and the next position.
  */
 async function linesPast(path: string, options: LinesResume): Promise<SourceFileRead> {
-  const position = await standing(path, decodePosition(options.position));
+  const position = await standing(path, linePosition(options));
   const held: SourceRecord[] = [];
   const late = options.onRecord && canRestartLate(path, position);
   const resumed = await readLines(path, {

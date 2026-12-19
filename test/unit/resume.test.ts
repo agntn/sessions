@@ -511,6 +511,51 @@ describe("codex resume", () => {
     };
 
     it.each([
+      {
+        name: "spent",
+        before: [response, gap, event],
+        offset: 300350,
+        guard: "W_VEQ6nOWdhVU2H0b1NjOe",
+        responses: [["DoMTmH-XI_ndy8uZSMG-y-a-mQMOGnNXmW7VPtfK0p8", 1]],
+        expected: ["go"],
+      },
+      {
+        name: "skipped",
+        before: [gap, response],
+        offset: 300241,
+        guard: "k88vsebZS2lITxNvuH8WqU",
+        responses: [],
+        expected: [],
+      },
+    ])("pairs a $name mirror from a 70c8594 seek", async (fixture) => {
+      const base = root();
+      const path = join(base, `rollout-2026-03-10T10-00-00-abc${extension}`);
+      const reader = new CodexSource(base);
+      const { offset, guard, responses } = fixture;
+      const mirrors = {
+        events: [],
+        responses,
+        timestamp: responses.length ? Date.parse(at(1)) : undefined,
+      };
+      const state = { cwd: "/work", mirrors, opened: true };
+      const position = Buffer.from(JSON.stringify({ offset, guard, size: offset, state })).toString(
+        "base64url",
+      );
+      writeFileSync(path, bytes([header, ...fixture.before]));
+      const idle = await reader.resume(path, { position });
+      expect(idle.restarted).toBe(false);
+      appendFileSync(path, bytes([event]));
+      const seen: unknown[] = [];
+      const next = await reader.resume(path, {
+        position: idle.position,
+        onRecord: (record) => seen.push(record.raw),
+      });
+      expect(next.restarted).toBe(false);
+      expect(next.messages.map((message) => message.blocks[0]?.text)).toEqual(fixture.expected);
+      expect(seen).toEqual([event]);
+    });
+
+    it.each([
       { name: "still waiting", before: [response, gap], after: [event, event], expected: ["go"] },
       { name: "unpaired", before: [response, gap, neutral, gap], after: [event], expected: [] },
       { name: "spent", before: [response, gap, event, gap], after: [event], expected: ["go"] },
