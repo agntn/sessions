@@ -606,11 +606,11 @@ export class GeminiSource implements Source {
    */
   private resumeJson(file: ChatFile, options?: SourceResumeOptions): SourceFileRead {
     const entries = chatEntries(file.path);
-    const { start, position, restarted } = resumeItems(entries, options);
+    const { start, ...resume } = resumeItems(entries, options);
     const messages = [
       ...this.readFile(file, { entries: entries?.slice(start) ?? [], onRecord: options?.onRecord }),
     ];
-    return { messages, position, restarted };
+    return { messages, ...resume };
   }
 
   /**

@@ -429,8 +429,8 @@ export class AntigravitySource implements Source {
     const context = contextOf(Object.hasOwn(known, id) ? known[id] : undefined);
     const db = await openSteps(path);
     if (!db) {
-      const { position, restarted } = resumeItems(undefined, options);
-      return { messages: [], position, restarted };
+      const { start: _, ...resume } = resumeItems(undefined, options);
+      return { messages: [], ...resume };
     }
     try {
       const finished = finishedSteps(db);

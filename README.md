@@ -82,6 +82,8 @@ And you're off. Moved your archive? Pass `create("claude", { path: "/custom/clau
 
 Waiting for the next reply? No need to catch up on yesterday. Call `createSource("claude").resume(path, { from: "end" })` and pass the returned `position` to the next `resume(path, { position })`. With Codex, a skipped turn can leave the model unknown until the next `turn_context`.
 
+`pendingEnd: true`? Even the next reply could count as yesterday. Pass `position` to skip the first readable snapshot, or call `resume(path)` to keep the whole chat.
+
 More in the [public exports](./src/index.ts), [window types](./src/tool-reader.ts), [session contract](./src/core/session.ts) and [message types](./src/core/types.ts).
 
 ## 🗂️ Which harnesses?

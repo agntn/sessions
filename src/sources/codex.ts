@@ -901,12 +901,11 @@ export class CodexSource implements Source {
     options?: Readonly<SourceResumeOptions>,
   ): SourceFileRead {
     const rollout = legacyRollout(file);
-    const resumed = resumeItems(rollout?.items, options);
-    const { start, position, restarted } = resumed;
+    const { start, ...resume } = resumeItems(rollout?.items, options);
     const messages = rollout
       ? [...this.jsonMessages(file, { rollout, onRecord: options?.onRecord, start })]
       : [];
-    return { messages, position, restarted };
+    return { messages, ...resume };
   }
 
   /**

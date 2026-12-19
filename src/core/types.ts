@@ -147,6 +147,8 @@ export interface SourceFileRead {
   readonly position: string;
   /** The file no longer matched the position, so this read went back to the top. */
   readonly restarted: boolean;
+  /** The next readable snapshot still counts as history. */
+  readonly pendingEnd?: true;
 }
 
 /** Inclusive epoch millisecond bounds for session activity or message timestamps. */
