@@ -131,8 +131,10 @@ export interface SourceFile {
 
 /** How {@link Source.resume} reads one session file. */
 export interface SourceResumeOptions {
-  /** The `position` an earlier read of this file returned; omit it to read from the top. */
+  /** A saved position takes precedence over `from`. */
   readonly position?: string;
+  /** Skip history with `"end"`. The default is `"start"`. */
+  readonly from?: "start" | "end";
   /** As {@link SourceReadOptions.onRecord}, for the records past the position. */
   readonly onRecord?: (record: SourceRecord) => void;
 }

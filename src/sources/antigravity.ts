@@ -429,13 +429,13 @@ export class AntigravitySource implements Source {
     const context = contextOf(Object.hasOwn(known, id) ? known[id] : undefined);
     const db = await openSteps(path);
     if (!db) {
-      const { position, restarted } = resumeItems(undefined, options?.position);
+      const { position, restarted } = resumeItems(undefined, options);
       return { messages: [], position, restarted };
     }
     try {
       const finished = finishedSteps(db);
       const items = finished.map((step) => step.digest);
-      const { start, position, restarted } = resumeItems(items, options?.position);
+      const { start, position, restarted } = resumeItems(items, options);
       const conversation = { id, context };
       const messages = finished
         .slice(start)

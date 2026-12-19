@@ -592,7 +592,7 @@ export class GeminiSource implements Source {
     };
     if (!path.endsWith(".jsonl")) return this.resumeJson(file, options);
     const lines = chatLines(path) ?? [];
-    const { start, position, restarted } = resumeItems(lines, options?.position);
+    const { start, position, restarted } = resumeItems(lines, options);
     const log = foldLines(lines, start);
     const messages = this.readLog(file, { ...log, lines }, options?.onRecord);
     return { messages, position, restarted: restarted || log.edited };
@@ -606,7 +606,7 @@ export class GeminiSource implements Source {
    */
   private resumeJson(file: ChatFile, options?: SourceResumeOptions): SourceFileRead {
     const entries = chatEntries(file.path);
-    const { start, position, restarted } = resumeItems(entries, options?.position);
+    const { start, position, restarted } = resumeItems(entries, options);
     const messages = [
       ...this.readFile(file, { entries: entries?.slice(start) ?? [], onRecord: options?.onRecord }),
     ];

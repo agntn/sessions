@@ -542,6 +542,14 @@ class JsonlNormalizer {
     if (!repeat) this.hold.count(codexUsage(info.last_token_usage).usage);
   }
 
+  /** A skipped turn can change the model, not the session header. */
+  skip(): void {
+    this.copy = undefined;
+    this.model = {};
+    this.lastCount = undefined;
+    this.total = undefined;
+  }
+
   /** @returns {boolean} Whether a reply still waits for its count. */
   holding(): boolean {
     return this.hold.holding;
@@ -868,7 +876,7 @@ export class CodexSource implements Source {
       records.flush();
       return out;
     };
-    return { take, end, save: () => normalizer.save() };
+    return { take, end, skip: () => normalizer.skip(), save: () => normalizer.save() };
   }
 
   private async *readJsonlSession(
@@ -891,7 +899,7 @@ export class CodexSource implements Source {
     options?: Readonly<SourceResumeOptions>,
   ): SourceFileRead {
     const rollout = legacyRollout(file);
-    const resumed = resumeItems(rollout?.items, options?.position);
+    const resumed = resumeItems(rollout?.items, options);
     const { start, position, restarted } = resumed;
     const messages = rollout
       ? [...this.jsonMessages(file, { rollout, onRecord: options?.onRecord, start })]
@@ -951,6 +959,7 @@ export class CodexSource implements Source {
     const file = { path, mtime, format: "jsonl" } as const;
     return resumeLines(path, {
       position: options?.position,
+      from: options?.from,
       onRecord: options?.onRecord,
       open: (state, onRecord) => this.lines(file, { onRecord, state }),
     });
