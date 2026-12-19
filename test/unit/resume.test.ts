@@ -41,6 +41,10 @@ async function resume(
   return read;
 }
 
+function legacyPosition(position: string): unknown {
+  return JSON.parse(Buffer.from(position, "base64url").toString());
+}
+
 /* JSONL text of records. */
 function jsonl(records: readonly unknown[]): string {
   return records.map((record) => `${JSON.stringify(record)}\n`).join("");
@@ -428,6 +432,7 @@ describe("claude resume", () => {
     const reader = new ClaudeSource(base);
 
     const end = await reader.resume(path, { from: "end" });
+    expect(legacyPosition(end.position)).not.toHaveProperty("offset");
     expect(await reader.resume(path, { position: end.position })).toEqual(end);
     appendFileSync(path, `${long.slice(140_000)}\n${turn("new")}\n`);
     const after = await reader.resume(path, { position: end.position });
@@ -925,6 +930,7 @@ describe("gemini resume", () => {
     const retry = await reader.resume(path, { position: torn.position });
     expect(torn.pendingEnd).toBe(true);
     expect(retry.pendingEnd).toBe(true);
+    expect(legacyPosition(retry.position)).not.toHaveProperty("offset");
 
     const user = { type: "user", content: "hi" };
     const reply = { type: "gemini", content: "hello" };
@@ -945,6 +951,7 @@ describe("gemini resume", () => {
     writeFileSync(path, '{"messages":[]}');
     const end = await reader.resume(path, { from: "end" });
     expect(end.pendingEnd).toBeUndefined();
+    expect(legacyPosition(end.position)).toHaveProperty("offset", 0);
 
     writeFileSync(path, JSON.stringify({ messages: [{ type: "user", content: "hi" }] }));
     const after = await reader.resume(path, { position: end.position });

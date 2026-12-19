@@ -72,9 +72,12 @@ export function savedText(state: unknown, key: string): string | undefined {
  * @returns {string} The opaque position.
  */
 function encodePosition(position: Readonly<FilePosition>): string {
-  const data = position.revisit
-    ? { ...position, offset: undefined, revisit: position.offset }
-    : position;
+  const { offset, revisit, pending } = position;
+  const key = revisit ? "revisit" : "pendingOffset";
+  const data =
+    revisit || pending || position === END
+      ? { ...position, offset: undefined, [key]: offset }
+      : position;
   return Buffer.from(JSON.stringify(data)).toString("base64url");
 }
 
@@ -86,12 +89,17 @@ function encodePosition(position: Readonly<FilePosition>): string {
 function decodePosition(text: string | undefined): FilePosition | undefined {
   const value = parseJsonRecord(Buffer.from(text ?? "", "base64url").toString("utf8"));
   if (!value || typeof value.guard !== "string") return undefined;
-  const offset = value.offset === undefined ? value.revisit : value.offset;
+  const offset = savedOffset(value);
   if (!isOffset(offset)) return undefined;
   const size = isOffset(value.size) ? value.size : undefined;
   const pending = value.pending === true && offset === size;
   const revisit = value.revisit === undefined ? undefined : value.offset === undefined;
   return { offset, guard: value.guard, size, pending, revisit, state: value.state };
+}
+
+function savedOffset(value: Readonly<Record<string, unknown>>): unknown {
+  if (value.offset !== undefined) return value.offset;
+  return value.revisit ?? value.pendingOffset;
 }
 
 /**
