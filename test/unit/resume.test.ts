@@ -734,6 +734,7 @@ describe("gemini resume", () => {
 
     writeFileSync(path, '{"messages": [');
     const torn = await reader.resume(path, { position: first.position });
+    expect(torn.pendingEnd).toBeUndefined();
     writeFileSync(path, JSON.stringify({ messages: [user, reply] }));
     const after = await reader.resume(path, { position: torn.position });
 
@@ -807,6 +808,43 @@ describe("gemini resume", () => {
       ]);
     },
   );
+
+  it("flags a pending end before reusing it would skip a new reply", async () => {
+    const base = root();
+    const path = join(base, "project", "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const reader = new GeminiSource(base);
+    writeFileSync(path, '{"messages":[');
+
+    const torn = await reader.resume(path, { from: "end" });
+    const retry = await reader.resume(path, { position: torn.position });
+    expect(torn.pendingEnd).toBe(true);
+    expect(retry.pendingEnd).toBe(true);
+
+    const user = { type: "user", content: "hi" };
+    const reply = { type: "gemini", content: "hello" };
+    writeFileSync(path, JSON.stringify({ messages: [user, reply] }));
+    const replay = await reader.resume(path);
+    expect(replay.messages.map((message) => message.blocks[0]?.text)).toEqual(["hi", "hello"]);
+
+    const skip = await reader.resume(path, { position: retry.position });
+    expect(skip).toMatchObject({ messages: [], restarted: false });
+    expect(skip.pendingEnd).toBeUndefined();
+  });
+
+  it("can follow an empty chat right away", async () => {
+    const base = root();
+    const path = join(base, "project", "chats", "chat.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const reader = new GeminiSource(base);
+    writeFileSync(path, '{"messages":[]}');
+    const end = await reader.resume(path, { from: "end" });
+    expect(end.pendingEnd).toBeUndefined();
+
+    writeFileSync(path, JSON.stringify({ messages: [{ type: "user", content: "hi" }] }));
+    const after = await reader.resume(path, { position: end.position });
+    expect(after.messages.map((message) => message.blocks[0]?.text)).toEqual(["hi"]);
+  });
 
   it("still starts at the end of a file caught mid-rewrite when asked to", async () => {
     const base = root();

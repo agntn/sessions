@@ -387,11 +387,19 @@ async function linesPast(path: string, options: LinesResume): Promise<SourceFile
 }
 
 /** Where {@link resumeItems} picks a file up. */
-interface ItemsResume {
+interface ItemsResume extends Omit<SourceFileRead, "messages"> {
   /** First item the position didn't cover. */
   readonly start: number;
-  readonly restarted: boolean;
-  readonly position: string;
+}
+
+/**
+ * @param options - Last position or initial seek.
+ * @returns {ItemsResume} The same boundary, still waiting for a readable file.
+ */
+function unreadItems(options: Readonly<SourceResumeOptions>): ItemsResume {
+  const end = startsAtEnd(options);
+  const position = options.position ?? encodePosition(end ? END : START);
+  return { start: 0, restarted: false, position, ...(end && { pendingEnd: true }) };
 }
 
 /**
@@ -416,12 +424,10 @@ export function resumeItems(
   items: readonly unknown[] | undefined,
   options: Readonly<SourceResumeOptions> = {},
 ): ItemsResume {
+  if (!items) return unreadItems(options);
   const { position } = options;
-  const end = startsAtEnd(options);
-  const unread = position ?? encodePosition(end ? END : START);
-  if (!items) return { start: 0, restarted: false, position: unread };
   const next = encodePosition({ offset: items.length, guard: itemsGuard(items, items.length) });
-  if (end) return { start: items.length, restarted: false, position: next };
+  if (startsAtEnd(options)) return { start: items.length, restarted: false, position: next };
   const decoded = decodePosition(position);
   if (!decoded) return { start: 0, restarted: Boolean(position), position: next };
   const { offset, guard } = decoded;
