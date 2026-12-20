@@ -719,7 +719,8 @@ describe("GrokSource", () => {
     const source = new GrokSource(directory);
 
     expect(await collect(source, "..")).toEqual([]);
-    expect(await collect(source, "project/real")).toEqual([]);
+    expect(await collect(source, "other/real")).toEqual([]);
+    expect(await collect(source, "project/../project/real")).toEqual([]);
     const selected = await collect(source, "real");
     expect(selected.map((message) => message.blocks[0]?.text)).toEqual(["kept"]);
     expect(selected[0]).toMatchObject({
@@ -800,6 +801,15 @@ describe("GrokSource", () => {
     await expect(collect(source, "shared")).rejects.toThrow("Ambiguous Grok session ID");
     expect(await collect(source, "../shared")).toEqual([]);
     expect(await collect(source, "missing/shared")).toEqual([]);
+    rmSync(join(directory, "app"), { recursive: true });
+    rmSync(join(directory, "other project"), { recursive: true });
+    const saved = await readSourceSession(source, "other%2520project/shared", {
+      offset: 0,
+      limit: 10,
+    });
+    expect(saved.messages).toMatchObject([{ blocks: [{ text: "turn-other%20project" }] }]);
+    expect(await collect(source, "app/shared")).toEqual([]);
+    expect(await collect(source, "shared")).toMatchObject([{ sessionId: "shared" }]);
   });
 
   it("does not suggest a read that would mix two projects", async () => {

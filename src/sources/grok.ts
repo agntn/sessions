@@ -870,23 +870,28 @@ async function* records(file: Snapshot): AsyncGenerator<Readonly<Record<string, 
   }
 }
 
-function* identifiedTranscripts(root: string, requested?: string) {
-  const segment = requested?.slice(requested.lastIndexOf("/") + 1);
-  if (segment !== undefined && !isSessionSegment(segment)) return;
+function* identifiedTranscripts(root: string, segment?: string) {
   const groups = Map.groupBy(transcripts(root, segment), (file) =>
     sessionIdFromDirectory(file.directory),
   );
   for (const [id, files] of groups) {
     const shared = files.length > 1;
+    for (const file of files) yield { file, id, shared };
+  }
+}
+
+function* selectedTranscripts(root: string, requested?: string) {
+  const segment = requested?.slice(requested.lastIndexOf("/") + 1);
+  if (segment !== undefined && !isSessionSegment(segment)) return;
+  for (const { file, id, shared } of identifiedTranscripts(root, segment)) {
     if (shared && requested === id) {
       throw new Error("Ambiguous Grok session ID. Use the project/session ID from the listing.");
     }
-    for (const file of files) {
-      const sessionId = shared
+    const sessionId =
+      shared || requested !== segment
         ? `${encodeURIComponent(basename(dirname(file.directory)))}/${id}`
         : id;
-      yield { file, sessionId, shared };
-    }
+    yield { file, sessionId };
   }
 }
 
@@ -982,7 +987,7 @@ export class GrokSource implements Source {
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
     const requested = options?.sessionId || undefined;
-    const files = [...identifiedTranscripts(this.sessionsDir, requested)];
+    const files = [...selectedTranscripts(this.sessionsDir, requested)];
     files.sort((left, right) => left.file.mtime - right.file.mtime);
     for (const { file, sessionId } of files) {
       if (requested === undefined || requested === sessionId) yield* this.readFile(file, sessionId);
@@ -998,7 +1003,7 @@ export class GrokSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const prefix = directoryPrefix(cwd);
     let best: LastSession | undefined;
-    for (const { file, sessionId, shared } of identifiedTranscripts(this.sessionsDir)) {
+    for (const { file, id: sessionId, shared } of identifiedTranscripts(this.sessionsDir)) {
       if (shared || sessionId === exclude) continue;
       const summary = readSummary(file.directory);
       const directory = cwdOf(summary);
