@@ -793,6 +793,7 @@ describe("GrokSource", () => {
     ]);
     for (const { id } of page.sessions) {
       const project = decodeURIComponent(id.slice(0, id.indexOf("/")));
+      expect((await source.lastSession(`/work/${project}`))?.sessionId).toBe(id);
       const result = await readSourceSession(source, id, { offset: 0, limit: 10 });
       expect(result.messages).toMatchObject([
         { context: { cwd: `/work/${project}` }, blocks: [{ text: `turn-${project}` }] },
@@ -812,7 +813,7 @@ describe("GrokSource", () => {
     expect(await collect(source, "shared")).toMatchObject([{ sessionId: "shared" }]);
   });
 
-  it("does not suggest a read that would mix two projects", async () => {
+  it("skips the empty chat, not the one with a namesake in another project", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     const turn = [{ type: "user", content: [{ type: "text", text: "hi" }] }];
     for (const project of ["app", "elsewhere"]) {
@@ -829,7 +830,9 @@ describe("GrokSource", () => {
       info: { cwd: "/work/app" },
       last_active_at: "2026-10-02T00:00:00Z",
     });
-    expect((await new GrokSource(directory).lastSession("/work/app"))?.sessionId).toBe("previous");
+    const source = new GrokSource(directory);
+    expect((await source.lastSession("/work/app"))?.sessionId).toBe("app/shared");
+    expect((await source.lastSession("/work/app", "app/shared"))?.sessionId).toBe("previous");
   });
 
   it("skips Grok sessions without a recorded cwd and breaks ties by id", async () => {
