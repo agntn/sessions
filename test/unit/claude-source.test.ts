@@ -94,10 +94,12 @@ describe("ClaudeSource", () => {
   });
 
   it("returns attachment-only slices and their continuation in MCP text", async () => {
+    const text = 'a\n"\\𝄞\u0000'.repeat(120);
+    const maxChars = 1_000;
     directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
     writeFileSync(
       join(directory, "only.jsonl"),
-      ["ab\ncd", "new"]
+      [text, "new"]
         .map((content) =>
           JSON.stringify({ type: "attachment", attachment: { type: "skill_listing", content } }),
         )
@@ -111,31 +113,31 @@ describe("ClaudeSource", () => {
       const read = async (position?: SkillListingPosition) => {
         const result = await client.callTool({
           name: "sessions_skills",
-          arguments: { path: directory, sessionId: " only ", maxChars: 3, ...position },
+          arguments: { path: directory, sessionId: " only ", maxChars, ...position },
         });
         const part = result.content[0];
         if (part?.type !== "text") throw new Error("Missing listing text");
-        return JSON.parse(part.text) as { next?: SkillListingPosition };
+        expect(part.text.length).toBeLessThanOrEqual(maxChars);
+        return JSON.parse(part.text) as {
+          content: string;
+          status: string;
+          next?: SkillListingPosition;
+        };
       };
-      const first = await read();
-      expect(first).toEqual({
-        type: "skill_listing",
-        listing: 0,
-        offset: 0,
-        content: "ab\n",
-        status: "truncated",
-        next: { listing: 0, offset: 3 },
-      });
-      const rest = await read(first.next);
-      expect(rest).toEqual({
-        type: "skill_listing",
-        listing: 0,
-        offset: 3,
-        content: "cd",
-        status: "complete",
-        next: { listing: 1, offset: 0 },
-      });
-      expect(await read(rest.next)).toEqual({
+      let page = await read();
+      expect(page.status).toBe("truncated");
+      let assembled = "";
+      while (page.status === "truncated") {
+        expect(page.content.length).toBeGreaterThan(0);
+        expect(page.content).not.toMatch(/[\uD800-\uDFFF]/u);
+        assembled += page.content;
+        expect(page.next).toEqual({ listing: 0, offset: assembled.length });
+        page = await read(page.next);
+      }
+      expect(assembled + page.content).toBe(text);
+      expect(page.status).toBe("complete");
+      expect(page.next).toEqual({ listing: 1, offset: 0 });
+      expect(await read(page.next)).toEqual({
         type: "skill_listing",
         listing: 1,
         offset: 0,

@@ -290,8 +290,8 @@ const skillsTool = defineTool({
       ),
       maxChars: Type.Optional(
         Type.Integer({
-          description: `Listing text budget in UTF-16 units. Defaults to ${DEFAULT_OUTPUT_CHARS}.`,
-          minimum: 2,
+          description: `Maximum UTF-16 units in the JSON reply, including escapes and next. Defaults to ${DEFAULT_OUTPUT_CHARS}.`,
+          minimum: MIN_OUTPUT_CHARS,
           maximum: MAX_OUTPUT_CHARS,
         }),
       ),

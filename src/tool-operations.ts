@@ -61,10 +61,37 @@ export async function readSkills(
     maxChars?: number;
   }>,
 ): Promise<ToolResult<ClaudeSkillListing | { status: "unknown" }>> {
-  const details = (await readClaudeSkillListing(params.sessionId, params)) ?? {
-    status: "unknown" as const,
+  const maxChars = readMaxChars(params.maxChars);
+  const page = await readClaudeSkillListing(params.sessionId, params);
+  let details = page ?? ({ status: "unknown" } as const);
+  let text = JSON.stringify(details);
+  if (page && text.length > maxChars) {
+    details = fitSkillPage(page, maxChars);
+    text = JSON.stringify(details);
+  }
+  return { content: [{ type: "text", text }], details };
+}
+
+function fitSkillPage(page: ClaudeSkillListing, maxChars: number): ClaudeSkillListing {
+  let low = 0;
+  let high = page.content.length;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    const slice = skillPrefix(page, mid);
+    if (JSON.stringify(slice).length <= maxChars) low = mid;
+    else high = mid;
+  }
+  return skillPrefix(page, low);
+}
+
+function skillPrefix(page: ClaudeSkillListing, length: number): ClaudeSkillListing {
+  const end = splitsSurrogatePair(page.content, length) ? length - 1 : length;
+  return {
+    ...page,
+    content: page.content.slice(0, end),
+    status: "truncated",
+    next: { listing: page.listing, offset: page.offset + end },
   };
-  return { content: [{ type: "text", text: JSON.stringify(details) }], details };
 }
 
 /** Session metadata without the message bodies. */

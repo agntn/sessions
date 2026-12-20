@@ -122,7 +122,9 @@ The same read-only tools in MCP, [Pi](https://pi.dev), [OMP](https://omp.sh), th
 
 One `sessions_list` call with `{ "lastHours": 24 }` covers every available harness. Read the interesting conversation, not the whole haystack. Same prompt in four repos? Four identical snippets. A fine collection of mystery twins. Filter with `{ "cwd": "/work/project" }`. Sessions without a recorded directory never match.
 
-`sessions skills SESSION_ID` or `readClaudeSkillListing(sessionId)` reads the menu, not the order. A listing doesn't say which skills Claude opened. To continue, pass `next.listing` and `next.offset` as `--listing` and `--offset` or spread `next` into the library options. No record? The tool reports `unknown`, the library returns `undefined`.
+`sessions skills SESSION_ID` or `readClaudeSkillListing(sessionId)` reads the menu, not the order. A listing doesn't say which skills Claude opened. No record? The tool reports `unknown`, the library returns `undefined`.
+
+Set `maxChars` to fit the whole JSON reply in the tool (minimum 1,000). The library counts only the listing text. To continue, pass `next.listing` and `next.offset` as `--listing` and `--offset` or spread `next` into the library options.
 
 ### MCP
 
