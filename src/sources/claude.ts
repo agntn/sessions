@@ -383,8 +383,7 @@ function checkListingBounds(listing: number, offset: number, maxChars: number): 
     throw new RangeError(`maxChars must be between 2 and ${MAX_OUTPUT_CHARS}`);
 }
 
-function listingDirectory(sessionId: string, path?: string): string {
-  if (!sessionId.trim()) throw new RangeError("Expected a Claude session ID");
+function listingDirectory(path?: string): string {
   const directory = path?.trim() || defaultProjectsDir();
   const stats = statSync(directory, { throwIfNoEntry: false });
   if (stats && !stats.isDirectory()) throw new SourcePathError("claude", directory, "directory");
@@ -392,6 +391,7 @@ function listingDirectory(sessionId: string, path?: string): string {
 }
 
 async function* recordedListings(directory: string, sessionId: string) {
+  if (!sessionId) throw new RangeError("Expected a Claude session ID");
   for (const file of sessionFiles(directory, sessionId)) {
     for await (const line of jsonlLines(file.path)) {
       const entry = parseJsonRecord(line);
@@ -442,10 +442,10 @@ export async function readClaudeSkillListing(
 ): Promise<ClaudeSkillListing | undefined> {
   const { listing = 0, offset = 0, maxChars = DEFAULT_OUTPUT_CHARS } = options;
   checkListingBounds(listing, offset, maxChars);
-  const directory = listingDirectory(sessionId, options.path);
+  const directory = listingDirectory(options.path);
   let index = 0;
   let page: ClaudeSkillListing | undefined;
-  for await (const record of recordedListings(directory, sessionId)) {
+  for await (const record of recordedListings(directory, sessionId.trim())) {
     if (index++ < listing) continue;
     if (page) return { ...page, next: { listing: listing + 1, offset: 0 } };
     page = listingPage(record, { listing, offset }, maxChars);

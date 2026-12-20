@@ -62,7 +62,7 @@ describe("ClaudeSource", () => {
       ].join("\n"),
     );
     const options = { path: directory, maxChars: 2 };
-    const first = await readClaudeSkillListing("chat", options);
+    const first = await readClaudeSkillListing(" chat ", options);
     expect(first).toEqual({
       type: "skill_listing",
       timestamp: Date.UTC(2026, 0),
