@@ -208,9 +208,14 @@ describe("OpenCodeSource", () => {
     await expect(source.summaryWindow(0, 1)).rejects.toThrow("No complete OpenCode session schema");
   });
 
-  it.each([true, false])(
-    "keeps the old reply until v2 has parts (prompt copied: %s)",
-    async (copied) => {
+  it.each([
+    ["empty session", 0, 0],
+    ["prompt only", 1, 1],
+    ["prompt and unfinished reply", 1, 3],
+    ["unfinished reply alone", 2, 3],
+  ] as const)(
+    "does not bring back a legacy reply for a v2 session (%s)",
+    async (_, firstSeq, lastSeq) => {
       database(
         [
           text({ sid: "shared", rid: 1, tc: 100 }, "question"),
@@ -222,23 +227,26 @@ describe("OpenCodeSource", () => {
       const db = new DatabaseSync(dbPath);
       try {
         db.exec("DELETE FROM session_part");
-        if (!copied) db.exec("DELETE FROM session_message WHERE id = 'm1'");
+        db.prepare(
+          "DELETE FROM session_message WHERE session_id = 'shared' AND seq NOT BETWEEN ? AND ?",
+        ).run(firstSeq, lastSeq);
       } finally {
         db.close();
       }
 
       const source = new OpenCodeSource(dbPath);
-      expect(await collect(source, { sessionId: "shared" })).toMatchObject([
-        { blocks: [{ text: "question" }], context: { cwd: "/old" } },
-        { blocks: [{ text: "legacy reply" }], context: { cwd: "/old" } },
-      ]);
-      expect(await source.summaryWindow(0, 2)).toMatchObject({
-        total: 2,
-        sessions: [
-          { id: "shared", messageCount: 2, snippetText: "question", cwd: "/old" },
-          { id: "new", snippetText: "another prompt" },
-        ],
+      const hasPrompt = firstSeq === 1;
+      expect(await collect(source, { sessionId: "shared" })).toMatchObject(
+        hasPrompt ? [{ blocks: [{ text: "question" }], context: { cwd: "/work/new" } }] : [],
+      );
+      expect(await source.summaryWindow(0, 2, { cwd: "/old" })).toMatchObject({
+        total: 0,
+        sessions: [],
       });
+      const page = await source.summaryWindow(0, 2);
+      expect(page.sessions.map((session) => session.id)).toEqual(
+        hasPrompt ? ["new", "shared"] : ["new"],
+      );
     },
   );
 
