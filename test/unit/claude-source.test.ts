@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { mkdtempSync } from "node:fs";
 import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
-import { readClaudeSkillListing } from "../../src/index.ts";
+import { readClaudeSkillListing, type SkillListingPosition } from "../../src/index.ts";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../../src/mcp.ts";
 
@@ -97,29 +97,50 @@ describe("ClaudeSource", () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
     writeFileSync(
       join(directory, "only.jsonl"),
-      JSON.stringify({
-        type: "attachment",
-        attachment: { type: "skill_listing", content: "ab\ncd" },
-      }),
+      ["ab\ncd", "new"]
+        .map((content) =>
+          JSON.stringify({ type: "attachment", attachment: { type: "skill_listing", content } }),
+        )
+        .join("\n"),
     );
     const [transport, peer] = InMemoryTransport.createLinkedPair();
     const server = createMcpServer();
     const client = new Client({ name: "sessions-test", version: "1.0.0" });
     try {
       await Promise.all([server.connect(peer), client.connect(transport)]);
-      const result = await client.callTool({
-        name: "sessions_skills",
-        arguments: { path: directory, sessionId: "only", maxChars: 3 },
-      });
-      const part = result.content[0];
-      if (part?.type !== "text") throw new Error("Missing listing text");
-      expect(JSON.parse(part.text)).toEqual({
+      const read = async (position?: SkillListingPosition) => {
+        const result = await client.callTool({
+          name: "sessions_skills",
+          arguments: { path: directory, sessionId: " only ", maxChars: 3, ...position },
+        });
+        const part = result.content[0];
+        if (part?.type !== "text") throw new Error("Missing listing text");
+        return JSON.parse(part.text) as { next?: SkillListingPosition };
+      };
+      const first = await read();
+      expect(first).toEqual({
         type: "skill_listing",
         listing: 0,
         offset: 0,
         content: "ab\n",
         status: "truncated",
         next: { listing: 0, offset: 3 },
+      });
+      const rest = await read(first.next);
+      expect(rest).toEqual({
+        type: "skill_listing",
+        listing: 0,
+        offset: 3,
+        content: "cd",
+        status: "complete",
+        next: { listing: 1, offset: 0 },
+      });
+      expect(await read(rest.next)).toEqual({
+        type: "skill_listing",
+        listing: 1,
+        offset: 0,
+        content: "new",
+        status: "complete",
       });
       const missing = await client.callTool({
         name: "sessions_skills",

@@ -61,7 +61,7 @@ export async function readSkills(
     maxChars?: number;
   }>,
 ): Promise<ToolResult<ClaudeSkillListing | { status: "unknown" }>> {
-  const details = (await readClaudeSkillListing(params.sessionId, params)) ?? {
+  const details = (await readClaudeSkillListing(params.sessionId.trim(), params)) ?? {
     status: "unknown" as const,
   };
   return { content: [{ type: "text", text: JSON.stringify(details) }], details };
