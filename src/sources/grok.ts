@@ -1003,8 +1003,8 @@ export class GrokSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const prefix = directoryPrefix(cwd);
     let best: LastSession | undefined;
-    for (const { file, id: sessionId, shared } of identifiedTranscripts(this.sessionsDir)) {
-      if (shared || sessionId === exclude) continue;
+    for (const { file, sessionId } of selectedTranscripts(this.sessionsDir)) {
+      if (sessionId === exclude) continue;
       const summary = readSummary(file.directory);
       const directory = cwdOf(summary);
       if (directory === undefined || !inDirectory(directory, prefix)) continue;
