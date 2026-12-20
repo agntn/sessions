@@ -83,9 +83,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
-          node-version: v26.13.1
+          node-version: 26.15.1
           cache: true
           run-install: |
             - args: ['--frozen-lockfile']
@@ -118,9 +118,9 @@ jobs:
         with:
           persist-credentials: false
       # uppt installs through corepack, which Node 26 no longer ships, and the package needs Node 26.
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+      - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
-          node-version: v26.13.1
+          node-version: 26.15.1
           run-install: |
             - cwd: .
               args: ['--frozen-lockfile', '--ignore-scripts']
