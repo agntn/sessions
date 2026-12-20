@@ -18,7 +18,7 @@ catalogs:
     "@modelcontextprotocol/server": 2.4.0
     "@oh-my-pi/pi-coding-agent": 18.22.2
     "@types/node": 25.3.5
-    ai: 7.0.183
+    ai: 7.0.189
     obuild: 0.4.45
     typescript: 5.9.3
     vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
