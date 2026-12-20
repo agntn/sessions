@@ -3,10 +3,12 @@ import { open } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
+import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
 import type {
   Block,
   Channel,
+  LastSession,
   Message,
   Participant,
   Source,
@@ -165,6 +167,18 @@ function clockOf(
 function cwdOf(summary: Readonly<Record<string, unknown>> | undefined): string | undefined {
   const info = isRecord(summary?.info) ? summary.info : undefined;
   return scalarText(info?.cwd) || undefined;
+}
+
+/**
+ * Break ties independently of filesystem order.
+ * @param left - Candidate session.
+ * @param right - Best so far.
+ * @returns {boolean} Whether `left` should replace `right`.
+ */
+function newerThan(left: Readonly<LastSession>, right: Readonly<LastSession>): boolean {
+  if (left.updatedAt !== right.updatedAt) return left.updatedAt > right.updatedAt;
+  if (left.sessionId !== right.sessionId) return left.sessionId < right.sessionId;
+  return left.cwd < right.cwd;
 }
 
 function timestampAt(
@@ -856,6 +870,30 @@ async function* records(file: Snapshot): AsyncGenerator<Readonly<Record<string, 
   }
 }
 
+/**
+ * A shared id would splice two projects together.
+ * @param root - Grok sessions directory.
+ * @returns {Map<string, Transcript | undefined>} Duplicate ids map to nothing.
+ */
+function uniqueTranscripts(root: string): Map<string, Transcript | undefined> {
+  const files = new Map<string, Transcript | undefined>();
+  for (const file of transcripts(root)) {
+    const id = sessionIdFromDirectory(file.directory);
+    files.set(id, files.has(id) ? undefined : file);
+  }
+  return files;
+}
+
+async function readable(path: string): Promise<boolean> {
+  try {
+    await using handle = await open(path);
+    const entries = records({ fd: handle.fd, size: (await handle.stat()).size });
+    return !(await entries.next()).done;
+  } catch {
+    return false;
+  }
+}
+
 /** Chat lines carry no clock, so `updates.jsonl` dates them and `summary.json` fills the gaps. */
 export class GrokSource implements Source {
   readonly name = "grok";
@@ -943,5 +981,31 @@ export class GrokSource implements Source {
       (left, right) => left.mtime - right.mtime,
     );
     for (const file of files) yield* this.readFile(file);
+  }
+
+  /**
+   * Trust the summary, not the encoded folder name.
+   * @param cwd - Absolute directory.
+   * @param exclude - Session id to skip.
+   * @returns {Promise<LastSession | undefined>} The newest match, or nothing.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const prefix = directoryPrefix(cwd);
+    let best: LastSession | undefined;
+    for (const [sessionId, file] of uniqueTranscripts(this.sessionsDir)) {
+      if (!file || sessionId === exclude) continue;
+      const summary = readSummary(file.directory);
+      const directory = cwdOf(summary);
+      if (directory === undefined || !inDirectory(directory, prefix)) continue;
+      const found: LastSession = {
+        source: this.name,
+        sessionId,
+        cwd: directory,
+        updatedAt: clockOf(summary, file.mtime).updatedAt,
+      };
+      if ((best === undefined || newerThan(found, best)) && (await readable(file.path)))
+        best = found;
+    }
+    return best;
   }
 }

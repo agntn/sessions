@@ -505,6 +505,56 @@ describe("VibeSource", () => {
     expect(await texts({ activeSince: since })).toEqual(["live"]);
   });
 
+  it("finds the newest store under cwd from native metadata", async () => {
+    const inline = [said("user", "hi")];
+    const older = writeStore("older", { cwd: "/work/app", inline });
+    const newer = writeStore("newer", { cwd: "/work/app/src", inline });
+    const sibling = writeStore("sibling", { cwd: "/work/app-two", inline });
+    const broken = writeStore("broken", { cwd: "/work/app", chunks: [inline] });
+    rmSync(join(broken, "chunks", `${digest(0)}.json`));
+    const stamp = (dir: string, seconds: number) => {
+      const time = new Date(seconds * 1000);
+      utimesSync(join(dir, "CURRENT"), time, time);
+      utimesSync(join(dir, SEGMENT), time, time);
+    };
+    stamp(older, 1_000);
+    stamp(newer, 3_000);
+    stamp(sibling, 4_000);
+    stamp(broken, 5_000);
+    const source = new VibeSource(root);
+
+    expect(await source.lastSession("/work/app")).toEqual({
+      source: "vibe",
+      sessionId: "newer",
+      cwd: "/work/app/src",
+      updatedAt: 3_000_000,
+    });
+    expect((await source.lastSession("/work/app", "newer"))?.sessionId).toBe("older");
+    expect((await source.lastSession("/work/app-two"))?.sessionId).toBe("sibling");
+  });
+
+  it("skips Vibe stores without a working directory and breaks ties by id", async () => {
+    const inline = [said("user", "hi")];
+    const b = writeStore("b", { cwd: "/work/app", inline });
+    const a = writeStore("a", { cwd: "/work/app", inline });
+    const bare = writeStore("bare", { chunks: [[said("user", "bare")]] });
+    const tied = new Date("2026-11-20T00:00:00Z");
+    for (const dir of [b, a]) {
+      utimesSync(join(dir, "CURRENT"), tied, tied);
+      utimesSync(join(dir, SEGMENT), tied, tied);
+    }
+    const later = new Date("2026-11-21T00:00:00Z");
+    utimesSync(join(bare, "CURRENT"), later, later);
+    utimesSync(join(bare, SEGMENT), later, later);
+
+    expect(await new VibeSource(root).lastSession("/work/app")).toEqual({
+      source: "vibe",
+      sessionId: "a",
+      cwd: "/work/app",
+      updatedAt: tied.getTime(),
+    });
+  });
+
   it("reads $VIBE_HOME/logs/session/unified when no path is passed", async () => {
     vi.stubEnv("VIBE_HOME", root);
     expect(create("vibe").available()).toBe(false);

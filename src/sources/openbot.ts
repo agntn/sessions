@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
-import { openDatabase } from "../core/db.ts";
+import { latestRow, openDatabase } from "../core/db.ts";
 import { home } from "../core/env.ts";
 import type {
   Block,
   Channel,
+  LastSession,
   Message,
   Participant,
   Source,
@@ -235,29 +236,31 @@ function channelMessage(row: Row): Message | undefined {
   return message(outer.message, origin, channelAuthor(outer.author));
 }
 
-/** Replaced channel revisions are skipped, since each one still sits in its agent's thread. */
-const STREAMS: readonly Stream[] = [
-  {
-    tables: [
-      "projection_thread_messages",
-      "projection_threads",
-      "projection_turns",
-      "projection_provider_sessions",
-    ],
-    where: "1",
-    select: `m.thread_id AS sid, m.ordinal AS position, m.message_id AS mid, m.message_json AS body,
+const THREADS: Stream = {
+  tables: [
+    "projection_thread_messages",
+    "projection_threads",
+    "projection_turns",
+    "projection_provider_sessions",
+  ],
+  where: "1",
+  select: `m.thread_id AS sid, m.ordinal AS position, m.message_id AS mid, m.message_json AS body,
       t.agent_id AS agentId, t.title AS title, p.provider AS provider,
       p.external_session_id AS providerSessionId, p.model AS model`,
-    messages: "projection_thread_messages m",
-    createdAt: "json_extract(m.message_json, '$.createdAt')",
-    agentId: "t.agent_id",
-    joins: `JOIN projection_threads t ON t.thread_id = m.thread_id
+  messages: "projection_thread_messages m",
+  createdAt: "json_extract(m.message_json, '$.createdAt')",
+  agentId: "t.agent_id",
+  joins: `JOIN projection_threads t ON t.thread_id = m.thread_id
       LEFT JOIN projection_turns u ON u.turn_id = m.turn_id
       LEFT JOIN projection_provider_sessions p ON p.id = u.provider_session_id`,
-    filter: "m.thread_id",
-    order: "m.thread_id, m.ordinal, m.message_id",
-    toMessage: threadMessage,
-  },
+  filter: "m.thread_id",
+  order: "m.thread_id, m.ordinal, m.message_id",
+  toMessage: threadMessage,
+};
+
+/** Replaced channel revisions still sit in the agent's thread. */
+const STREAMS: readonly Stream[] = [
+  THREADS,
   {
     tables: ["projection_channel_messages", "projection_channels"],
     where: "coalesce(json_extract(c.message_json, '$.superseded'), 0) <> 1",
@@ -359,6 +362,37 @@ export class OpenBotSource implements Source {
         if (stream.tables.every((table) => known.has(table)))
           yield* this.stream(db, stream, { ...options, agents });
       }
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
+   * Threads inherit their agent's workspace. Channels have none.
+   * @param cwd - Absolute directory.
+   * @param exclude - Thread to skip.
+   * @returns {Promise<LastSession | undefined>} Newest match.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const db = await openDatabase(this.dbPath);
+    try {
+      const known = tables(db);
+      if (!known.has("projection_agents") || !THREADS.tables.every((table) => known.has(table))) {
+        return undefined;
+      }
+      const messages = db.prepare(`
+        SELECT ${THREADS.select} FROM ${THREADS.messages} ${THREADS.joins}
+        WHERE ${THREADS.filter} = ?`);
+      return latestRow(db, {
+        source: this.name,
+        cwd,
+        exclude,
+        readable: (id) => messages.iterate(id).some((row) => threadMessage(row, {}) !== undefined),
+        sql: `SELECT t.thread_id AS id, round(unixepoch(t.updated_at, 'subsec') * 1000) AS updatedAt,
+                CASE WHEN json_valid(a.agent_json) THEN json_extract(a.agent_json, '$.workspacePath') END AS cwd
+              FROM projection_threads t JOIN projection_agents a ON a.agent_id = t.agent_id
+              ORDER BY updatedAt DESC, id ASC`,
+      });
     } finally {
       db.close();
     }

@@ -27,12 +27,14 @@ let dbPath: string;
 /* Writes the parts into a real OpenCode database, one native message per part. */
 function database(
   parts: readonly Part[],
-  sessions: readonly (readonly [string, string])[] = [],
+  sessions: readonly (readonly [id: string, directory: string, updatedAt?: number])[] = [],
 ): void {
   const db = new DatabaseSync(dbPath);
   try {
     db.exec(`
-      CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, directory TEXT);
+      CREATE TABLE IF NOT EXISTS session (
+        id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, data TEXT);
       CREATE TABLE IF NOT EXISTS part (session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
     `);
@@ -45,8 +47,10 @@ function database(
       message.run(`m${rid}`, JSON.stringify({ role }));
       part.run(rid, sid, `m${rid}`, tc, pdata);
     }
-    const session = db.prepare("INSERT INTO session VALUES (?, ?)");
-    for (const [id, cwd] of sessions) session.run(id, cwd);
+    const session = db.prepare(
+      "INSERT INTO session (id, directory, time_updated) VALUES (?, ?, ?)",
+    );
+    for (const [id, cwd, updatedAt = 0] of sessions) session.run(id, cwd, updatedAt);
     db.exec("COMMIT");
   } finally {
     db.close();
@@ -57,7 +61,9 @@ function v2Database(): void {
   const db = new DatabaseSync(dbPath);
   try {
     db.exec(`
-      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);
+      CREATE TABLE session_v2 (
+        id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER NOT NULL
+      );
       CREATE TABLE session_message (
         id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT
       );
@@ -65,7 +71,7 @@ function v2Database(): void {
         message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, time_created INTEGER, data TEXT,
         PRIMARY KEY (message_id, ordinal)
       );
-      INSERT INTO session_v2 VALUES ('shared', '/work/new'), ('new', '/elsewhere');
+      INSERT INTO session_v2 VALUES ('shared', '/work/new', 300), ('new', '/elsewhere', 100);
       INSERT INTO session_message VALUES
         ('m1', 'shared', 'user', 1, 100, '{"text":"question","files":[]}'),
         ('m2', 'shared', 'assistant', 2, 100,
@@ -174,6 +180,134 @@ describe("OpenCodeSource", () => {
     ]);
   });
 
+  it("finds the newest readable legacy session under the directory", async () => {
+    database(
+      [
+        text({ sid: "root", rid: 1, tc: 100 }, "root"),
+        text({ sid: "nested", rid: 2, tc: 200 }, "nested"),
+        text({ sid: "sibling", rid: 3, tc: 100 }, "sibling"),
+        text({ sid: "hidden", rid: 4, tc: 100 }, ""),
+        text({ sid: "orphan", rid: 5, tc: 100 }, "orphan"),
+        text({ sid: "blank", rid: 6, tc: 100 }, "blank"),
+      ],
+      [
+        ["root", "/work/app", 100],
+        ["nested", "/work/app/src", 800],
+        ["sibling", "/work/app-two", 1000],
+        ["hidden", "/work/app", 1200],
+        ["blank", "", 1300],
+      ],
+    );
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/work/app")).toEqual({
+      source: "opencode",
+      sessionId: "nested",
+      updatedAt: 800,
+      cwd: "/work/app/src",
+    });
+  });
+
+  it("skips the excluded session before picking the newest", async () => {
+    database(
+      [
+        text({ sid: "current", rid: 1, tc: 100 }, "current"),
+        text({ sid: "previous", rid: 2, tc: 100 }, "previous"),
+        text({ sid: "only", rid: 3, tc: 100 }, "only"),
+      ],
+      [
+        ["current", "/work/app", 300],
+        ["previous", "/work/app", 200],
+        ["only", "/work/other", 400],
+      ],
+    );
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/work/app", "current")).toEqual({
+      source: "opencode",
+      sessionId: "previous",
+      updatedAt: 200,
+      cwd: "/work/app",
+    });
+    expect(await source.lastSession("/work/app", "previous")).toMatchObject({
+      sessionId: "current",
+    });
+    expect(await source.lastSession("/work/other", "only")).toBeUndefined();
+  });
+
+  it("finds v2 sessions by their native update time", async () => {
+    v2Database();
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/work")).toEqual({
+      source: "opencode",
+      sessionId: "shared",
+      updatedAt: 300,
+      cwd: "/work/new",
+    });
+    expect(await source.lastSession("/work", "shared")).toBeUndefined();
+    expect(await source.lastSession("/elsewhere")).toEqual({
+      source: "opencode",
+      sessionId: "new",
+      updatedAt: 100,
+      cwd: "/elsewhere",
+    });
+  });
+
+  it("prefers v2 rows and masks legacy duplicates by session id", async () => {
+    database([text({ sid: "shared", rid: 1, tc: 900 }, "legacy")], [["shared", "/old", 2000]]);
+    v2Database();
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/old")).toBeUndefined();
+    expect(await source.lastSession("/work")).toEqual({
+      source: "opencode",
+      sessionId: "shared",
+      updatedAt: 300,
+      cwd: "/work/new",
+    });
+  });
+
+  it("skips a newer v2 session with no readable parts", async () => {
+    database([text({ sid: "shared", rid: 1, tc: 900 }, "legacy")], [["shared", "/old", 2000]]);
+    v2Database();
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        DELETE FROM session_part;
+        DELETE FROM session_message WHERE session_id = 'shared' AND seq = 1;
+        UPDATE session_v2 SET directory = '/work/other' WHERE id = 'new';
+      `);
+    } finally {
+      db.close();
+    }
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/old")).toBeUndefined();
+    expect(await source.lastSession("/work")).toEqual({
+      source: "opencode",
+      sessionId: "new",
+      updatedAt: 100,
+      cwd: "/work/other",
+    });
+  });
+
+  it("breaks ties by session id", async () => {
+    database(
+      [
+        text({ sid: "bravo", rid: 1, tc: 100 }, "bravo"),
+        text({ sid: "alpha", rid: 2, tc: 100 }, "alpha"),
+      ],
+      [
+        ["bravo", "/work/app", 500],
+        ["alpha", "/work/app", 500],
+      ],
+    );
+    const source = new OpenCodeSource(dbPath);
+    expect(await source.lastSession("/work/app")).toEqual({
+      source: "opencode",
+      sessionId: "alpha",
+      updatedAt: 500,
+      cwd: "/work/app",
+    });
+    expect(await source.lastSession("/work/app", "alpha")).toMatchObject({ sessionId: "bravo" });
+  });
+
   it.each([
     ["session_part", ["old"]],
     ["message", ["shared", "new"]],
@@ -206,6 +340,9 @@ describe("OpenCodeSource", () => {
     const source = new OpenCodeSource(dbPath);
     await expect(collect(source)).rejects.toThrow("No complete OpenCode session schema");
     await expect(source.summaryWindow(0, 1)).rejects.toThrow("No complete OpenCode session schema");
+    await expect(source.lastSession("/work")).rejects.toThrow(
+      "No complete OpenCode session schema",
+    );
   });
 
   it.each([

@@ -1,7 +1,15 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Message, Participant, Source, SourceReadOptions } from "../core/types.ts";
+import type {
+  Block,
+  LastSession,
+  Message,
+  Participant,
+  Source,
+  SourceReadOptions,
+} from "../core/types.ts";
 import { activeFiles } from "./activity.ts";
 import { isRecord, jsonlLines, parseJson, parseJsonRecord, scalarText } from "./parsing.ts";
 
@@ -489,5 +497,34 @@ export class VibeSource implements Source {
         continue;
       }
     }
+  }
+
+  private async candidate(dir: SessionDir, prefix: string): Promise<LastSession | undefined> {
+    const cwd = workingDirectory(dir.path);
+    if (!cwd || !inDirectory(cwd, prefix)) return undefined;
+    try {
+      const store = await openStore(dir.path);
+      if (!store || this.messages(dir, store).next().done) return undefined;
+      return { source: this.name, sessionId: dir.id, cwd, updatedAt: dir.mtime };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Check newer stores before opening older metadata.
+   * @param cwd - Absolute directory.
+   * @param exclude - Session id to skip.
+   * @returns {Promise<LastSession | undefined>} The newest match, or nothing.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const prefix = directoryPrefix(cwd);
+    let best: LastSession | undefined;
+    for (const dir of this.sessionDirs().reverse()) {
+      if (best && dir.mtime < best.updatedAt) break;
+      if (dir.id === exclude || (best && best.sessionId < dir.id)) continue;
+      best = (await this.candidate(dir, prefix)) ?? best;
+    }
+    return best;
   }
 }

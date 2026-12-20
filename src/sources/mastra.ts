@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { openDatabase } from "../core/db.ts";
+import { latestRow, openDatabase } from "../core/db.ts";
 import { home, osUser } from "../core/env.ts";
-import type { Block, Channel, Message, Participant, Source } from "../core/types.ts";
+import type { Block, Channel, LastSession, Message, Participant, Source } from "../core/types.ts";
 import { isRecord, parseJson, scalarText } from "./parsing.ts";
 
 function serialized(value: unknown): string {
@@ -111,6 +111,41 @@ export class MastraSource implements Source {
 
   available(): boolean {
     return existsSync(this.dbPath);
+  }
+
+  /**
+   * Only the thread knows the project path.
+   * @param cwd - Absolute directory.
+   * @param exclude - Thread to skip.
+   * @returns {Promise<LastSession | undefined>} Newest match.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const db = await openDatabase(this.dbPath);
+    try {
+      const messages = db.prepare(`
+        SELECT content, createdAt FROM mastra_messages
+        WHERE thread_id = ? AND role IN ('user', 'assistant')`);
+      return latestRow(db, {
+        source: this.name,
+        cwd,
+        exclude,
+        readable: (id) =>
+          messages
+            .iterate(id)
+            .some(
+              (row) =>
+                typeof row.content === "string" &&
+                typeof row.createdAt === "string" &&
+                Number.isFinite(Date.parse(row.createdAt)) &&
+                parseContent(row.content).length > 0,
+            ),
+        sql: `SELECT id, round(unixepoch(updatedAt, 'subsec') * 1000) AS updatedAt,
+                CASE WHEN json_valid(metadata, 10) THEN json_extract(metadata, '$.projectPath') END AS cwd
+              FROM mastra_threads ORDER BY updatedAt DESC, id ASC`,
+      });
+    } finally {
+      db.close();
+    }
   }
 
   async *read(): AsyncGenerator<Message> {
