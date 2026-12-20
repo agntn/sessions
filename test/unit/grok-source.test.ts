@@ -774,6 +774,34 @@ describe("GrokSource", () => {
     expect((await source.lastSession("/work/app-two"))?.sessionId).toBe("sibling");
   });
 
+  it("shares the id, not the chat, across Grok projects", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
+    for (const project of ["app", "other project", "other%20project"]) {
+      writeSession(
+        { root: directory, project, id: "shared" },
+        [{ type: "user", content: [{ type: "text", text: `turn-${project}` }] }],
+        { info: { cwd: `/work/${project}` } },
+      );
+    }
+    const source = new GrokSource(directory);
+    const page = await listSourceSessions(source, { offset: 0, limit: 10 });
+    expect(page.sessions.map(({ id }) => id).sort()).toEqual([
+      "app/shared",
+      "other%20project/shared",
+      "other%2520project/shared",
+    ]);
+    for (const { id } of page.sessions) {
+      const project = decodeURIComponent(id.slice(0, id.indexOf("/")));
+      const result = await readSourceSession(source, id, { offset: 0, limit: 10 });
+      expect(result.messages).toMatchObject([
+        { context: { cwd: `/work/${project}` }, blocks: [{ text: `turn-${project}` }] },
+      ]);
+    }
+    await expect(collect(source, "shared")).rejects.toThrow("Ambiguous Grok session ID");
+    expect(await collect(source, "../shared")).toEqual([]);
+    expect(await collect(source, "missing/shared")).toEqual([]);
+  });
+
   it("does not suggest a read that would mix two projects", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
     const turn = [{ type: "user", content: [{ type: "text", text: "hi" }] }];
