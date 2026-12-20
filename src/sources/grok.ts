@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, read, readdirSync, readFileSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
@@ -870,18 +870,29 @@ async function* records(file: Snapshot): AsyncGenerator<Readonly<Record<string, 
   }
 }
 
-/**
- * A shared id would splice two projects together.
- * @param root - Grok sessions directory.
- * @returns {Map<string, Transcript | undefined>} Duplicate ids map to nothing.
- */
-function uniqueTranscripts(root: string): Map<string, Transcript | undefined> {
-  const files = new Map<string, Transcript | undefined>();
-  for (const file of transcripts(root)) {
-    const id = sessionIdFromDirectory(file.directory);
-    files.set(id, files.has(id) ? undefined : file);
+function* identifiedTranscripts(root: string, segment?: string) {
+  const groups = Map.groupBy(transcripts(root, segment), (file) =>
+    sessionIdFromDirectory(file.directory),
+  );
+  for (const [id, files] of groups) {
+    const shared = files.length > 1;
+    for (const file of files) yield { file, id, shared };
   }
-  return files;
+}
+
+function* selectedTranscripts(root: string, requested?: string) {
+  const segment = requested?.slice(requested.lastIndexOf("/") + 1);
+  if (segment !== undefined && !isSessionSegment(segment)) return;
+  for (const { file, id, shared } of identifiedTranscripts(root, segment)) {
+    if (shared && requested === id) {
+      throw new Error("Ambiguous Grok session ID. Use the project/session ID from the listing.");
+    }
+    const sessionId =
+      shared || requested !== segment
+        ? `${encodeURIComponent(basename(dirname(file.directory)))}/${id}`
+        : id;
+    yield { file, sessionId };
+  }
 }
 
 async function readable(path: string): Promise<boolean> {
@@ -941,10 +952,10 @@ export class GrokSource implements Source {
     };
   }
 
-  private async *readFile(file: Transcript): AsyncGenerator<Message> {
+  private async *readFile(file: Transcript, id: string): AsyncGenerator<Message> {
     const summary = readSummary(file.directory);
     const session: SessionShared = {
-      id: sessionIdFromDirectory(file.directory),
+      id,
       clock: clockOf(summary, file.mtime),
       cwd: cwdOf(summary),
     };
@@ -976,11 +987,11 @@ export class GrokSource implements Source {
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
     const requested = options?.sessionId || undefined;
-    if (requested !== undefined && !isSessionSegment(requested)) return;
-    const files = [...transcripts(this.sessionsDir, requested)].sort(
-      (left, right) => left.mtime - right.mtime,
-    );
-    for (const file of files) yield* this.readFile(file);
+    const files = [...selectedTranscripts(this.sessionsDir, requested)];
+    files.sort((left, right) => left.file.mtime - right.file.mtime);
+    for (const { file, sessionId } of files) {
+      if (requested === undefined || requested === sessionId) yield* this.readFile(file, sessionId);
+    }
   }
 
   /**
@@ -992,8 +1003,8 @@ export class GrokSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const prefix = directoryPrefix(cwd);
     let best: LastSession | undefined;
-    for (const [sessionId, file] of uniqueTranscripts(this.sessionsDir)) {
-      if (!file || sessionId === exclude) continue;
+    for (const { file, id: sessionId, shared } of identifiedTranscripts(this.sessionsDir)) {
+      if (shared || sessionId === exclude) continue;
       const summary = readSummary(file.directory);
       const directory = cwdOf(summary);
       if (directory === undefined || !inDirectory(directory, prefix)) continue;
