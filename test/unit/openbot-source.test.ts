@@ -417,6 +417,80 @@ describe("OpenBotSource team channels", () => {
   });
 });
 
+describe("OpenBotSource last session", () => {
+  const agent = (id: string, workspacePath?: string) =>
+    `INSERT INTO projection_agents
+      (agent_id, thread_id, model, updated_at, sort_order, agent_json, last_event_sequence)
+     VALUES ('${id}', NULL, 'm', NULL, 0,
+      ${json(workspacePath ? { name: id, workspacePath } : { name: id })}, 1)`;
+  const thread = (id: string, agentId: string, updatedAt: string) =>
+    `INSERT INTO projection_threads
+      (thread_id, agent_id, title, active_turn_id, created_at, updated_at, last_event_sequence)
+     VALUES ('${id}', '${agentId}', '${id}', NULL, '${updatedAt}', '${updatedAt}', 1)`;
+
+  it("finds the newest agent thread in a directory and ignores channels", async () => {
+    database(`${THREADS}${CHANNELS}`, [
+      agent("a1", "/work/app"),
+      agent("a2", "/work/app/src"),
+      agent("a3", "/work/app-two"),
+      agent("a4"),
+      thread("root", "a1", "2026-11-01T10:00:00.000Z"),
+      thread("nested", "a2", "2026-11-01T10:05:00.000Z"),
+      thread("sibling", "a3", "2026-11-01T11:00:00.000Z"),
+      thread("homeless", "a4", "2026-11-01T12:00:00.000Z"),
+      thread("orphan", "missing", "2026-11-01T13:00:00.000Z"),
+      `INSERT INTO projection_channels VALUES ('${CHANNEL}', ${json({ name: "Release" })})`,
+      channelRow(1, {
+        id: "c-1",
+        author: { kind: "member", id: "member-1", name: "You" },
+        message: {
+          id: "c-1",
+          author: "user",
+          text: "newer",
+          createdAt: "2026-11-02T00:00:00.000Z",
+        },
+      }),
+    ]);
+
+    expect(await new OpenBotSource(dbPath).lastSession("/work/app")).toEqual({
+      source: "openbot",
+      sessionId: "nested",
+      updatedAt: Date.parse("2026-11-01T10:05:00.000Z"),
+      cwd: "/work/app/src",
+    });
+  });
+
+  it("skips the excluded thread and ignores siblings on a tie", async () => {
+    database(THREADS, [
+      agent("a1", "/work/app"),
+      agent("a2", "/work/app/packages"),
+      agent("a3", "/work/app-two"),
+      thread("a-current", "a1", "2026-11-01T10:00:00.000Z"),
+      thread("b-previous", "a2", "2026-11-01T10:00:00.000Z"),
+      thread("c-sibling", "a3", "2026-11-01T11:00:00.000Z"),
+    ]);
+    const source = new OpenBotSource(dbPath);
+
+    expect(await source.lastSession("/work/app")).toMatchObject({ sessionId: "a-current" });
+    expect(await source.lastSession("/work/app", "a-current")).toEqual({
+      source: "openbot",
+      sessionId: "b-previous",
+      updatedAt: Date.parse("2026-11-01T10:00:00.000Z"),
+      cwd: "/work/app/packages",
+    });
+    expect(await source.lastSession("/work/missing")).toBeUndefined();
+  });
+
+  it("returns nothing when the projection tables are absent", async () => {
+    database(
+      "CREATE TABLE projection_channels (channel_id TEXT PRIMARY KEY, channel_json TEXT NOT NULL)",
+      [],
+    );
+
+    expect(await new OpenBotSource(dbPath).lastSession("/work/app")).toBeUndefined();
+  });
+});
+
 describe("OpenBotSource location", () => {
   it("finds the app database under the home directory", () => {
     const previous = process.env.HOME;

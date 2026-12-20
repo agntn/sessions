@@ -746,6 +746,55 @@ describe("GrokSource", () => {
     ]);
   });
 
+  it("finds the newest session under cwd from summary metadata", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
+    for (const [id, cwd, day] of [
+      ["older", "/work/app", "02"],
+      ["newer", "/work/app/src", "03"],
+      ["sibling", "/work/app-two", "04"],
+    ] as const) {
+      writeSession({ root: directory, project: "project", id }, [{ type: "user", content: id }], {
+        last_active_at: `2026-09-${day}T00:00:00.000Z`,
+        info: { cwd },
+      });
+    }
+    const source = new GrokSource(directory);
+
+    expect(await source.lastSession("/work/app")).toEqual({
+      source: "grok",
+      sessionId: "newer",
+      cwd: "/work/app/src",
+      updatedAt: Date.parse("2026-09-03T00:00:00.000Z"),
+    });
+    expect((await source.lastSession("/work/app", "newer"))?.sessionId).toBe("older");
+    expect((await source.lastSession("/work/app-two"))?.sessionId).toBe("sibling");
+  });
+
+  it("skips Grok sessions without a recorded cwd and breaks ties by id", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-grok-"));
+    const summary = {
+      created_at: "2026-09-01T00:00:00.000Z",
+      last_active_at: "2026-09-03T00:00:00.000Z",
+      info: { cwd: "/work/app" },
+    };
+    const project = "encoded-%2Fwork%2Fapp";
+    for (const id of ["b", "a", "bare"]) {
+      writeSession(
+        { root: directory, project, id },
+        [{ type: "user", content: id }],
+        id === "bare" ? { last_active_at: "2026-09-04T00:00:00.000Z" } : summary,
+      );
+    }
+    const source = new GrokSource(directory);
+
+    expect(await source.lastSession("/work/app")).toEqual({
+      source: "grok",
+      sessionId: "a",
+      cwd: "/work/app",
+      updatedAt: Date.parse("2026-09-03T00:00:00.000Z"),
+    });
+  });
+
   it("reads $GROK_HOME/sessions when no path is passed", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-grok-home-"));
     writeSession({ root: join(directory, "sessions"), project: "project", id: "home-id" }, [

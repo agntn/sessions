@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
-import { openDatabase } from "../core/db.ts";
+import { latestRow, openDatabase } from "../core/db.ts";
 import { home } from "../core/env.ts";
 import type {
   Block,
   Channel,
+  LastSession,
   Message,
   Participant,
   Source,
@@ -359,6 +360,33 @@ export class OpenBotSource implements Source {
         if (stream.tables.every((table) => known.has(table)))
           yield* this.stream(db, stream, { ...options, agents });
       }
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
+   * Threads inherit their agent's workspace. Channels have none.
+   * @param cwd - Absolute directory.
+   * @param exclude - Thread to skip.
+   * @returns {Promise<LastSession | undefined>} Newest match.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const db = await openDatabase(this.dbPath);
+    try {
+      const known = tables(db);
+      if (!known.has("projection_threads") || !known.has("projection_agents")) {
+        return undefined;
+      }
+      return latestRow(db, {
+        source: this.name,
+        cwd,
+        exclude,
+        sql: `SELECT t.thread_id AS id, round(unixepoch(t.updated_at, 'subsec') * 1000) AS updatedAt,
+                CASE WHEN json_valid(a.agent_json) THEN json_extract(a.agent_json, '$.workspacePath') END AS cwd
+              FROM projection_threads t JOIN projection_agents a ON a.agent_id = t.agent_id
+              ORDER BY updatedAt DESC, id ASC`,
+      });
     } finally {
       db.close();
     }

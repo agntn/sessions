@@ -2,12 +2,13 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
-import { openDatabase } from "../core/db.ts";
+import { latestRow, openDatabase } from "../core/db.ts";
 import { home, osUser } from "../core/env.ts";
 import { INJECTED_PREFIXES } from "../tool-snippet.ts";
 import type {
   Block,
   Channel,
+  LastSession,
   Message,
   Participant,
   Source,
@@ -24,11 +25,31 @@ const SNIPPET_FILTER_SQL = INJECTED_PREFIXES.map(
 ).join("\n");
 const SNIPPET_FILTER_ARGS = INJECTED_PREFIXES.map((prefix) => `${prefix}*`);
 
+/** The prompt and the listing must agree on what counts. */
+const PARSED_PARTS = `
+  SELECT p.session_id AS sid, p.time_created AS timestamp, p.role,
+    CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END AS partType,
+    CASE
+      WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'true' THEN 'true'
+      WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'false' THEN 'false'
+      WHEN json_valid(p.data) AND json_type(p.data, '$.text') IN ('text', 'integer', 'real')
+        THEN CAST(json_extract(p.data, '$.text') AS TEXT)
+    END AS textValue
+  FROM parts p
+  WHERE p.time_created BETWEEN -8640000000000000 AND 8640000000000000`;
+
+const READABLE_PART = `
+  role IN ('user', 'assistant') AND (
+    partType IN ('tool-invocation', 'tool-call', 'tool-result', 'tool')
+    OR (partType IN ('text', 'reasoning') AND COALESCE(textValue, '') <> '')
+  )`;
+
 /**
  * In v2 the prompt lives on the message itself. Only replies get parts.
  * @param db - The read-only connection that owns both temporary views.
+ * @param sessionColumns - Extra columns for the directories view.
  */
-function projectArchive(db: Readonly<DatabaseSync>): void {
+function projectArchive(db: Readonly<DatabaseSync>, sessionColumns = ""): void {
   const tables = new Set(
     db
       .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
@@ -55,7 +76,7 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
       FROM session_part p JOIN session_message m ON m.id = p.message_id
       WHERE m.type = 'assistant';
     `);
-    directories.push("SELECT id, directory FROM session_v2");
+    directories.push(`SELECT id, directory${sessionColumns} FROM session_v2`);
     parts.push(
       legacy
         ? "SELECT * FROM current_parts p WHERE EXISTS (SELECT 1 FROM session_v2 WHERE id = p.session_id)"
@@ -64,7 +85,7 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
   }
   if (legacy) {
     const legacyOnly = current ? "WHERE NOT EXISTS (SELECT 1 FROM session_v2 WHERE id = s.id)" : "";
-    directories.push(`SELECT id, directory FROM session s ${legacyOnly}`);
+    directories.push(`SELECT id, directory${sessionColumns} FROM session s ${legacyOnly}`);
     parts.push(`
       SELECT p.session_id, p.message_id, p.time_created, p.rowid AS seq, 0 AS ordinal,
         CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END AS role,
@@ -435,6 +456,31 @@ export class OpenCodeSource implements Source {
     return existsSync(this.dbPath);
   }
 
+  /**
+   * An empty v2 session still masks its legacy copy.
+   * @param cwd - Absolute directory.
+   * @param exclude - Session to skip.
+   * @returns {Promise<LastSession | undefined>} Newest readable match.
+   */
+  async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
+    const db = await openDatabase(this.dbPath);
+    try {
+      projectArchive(db, ", time_updated AS updatedAt");
+      const readable = db.prepare(`
+        WITH parsed AS (${PARSED_PARTS} AND p.session_id = ?)
+        SELECT 1 FROM parsed WHERE ${READABLE_PART} LIMIT 1`);
+      return latestRow(db, {
+        source: this.name,
+        cwd,
+        exclude,
+        sql: "SELECT id, directory AS cwd, updatedAt FROM directories ORDER BY updatedAt DESC, id",
+        readable: (id) => readable.get(id) !== undefined,
+      });
+    } finally {
+      db.close();
+    }
+  }
+
   private messageFromRow(row: PartRow): Message | undefined {
     if (row.role !== "user" && row.role !== "assistant") return undefined;
     const timestamp = Number(row.tc);
@@ -516,23 +562,7 @@ export class OpenCodeSource implements Source {
       const rows = db
         .prepare(
           `
-          WITH parsed AS (
-            SELECT
-              p.session_id AS sid,
-              p.time_created AS timestamp,
-              p.role,
-              CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END AS partType,
-              CASE
-                WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'true' THEN 'true'
-                WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'false' THEN 'false'
-                WHEN json_valid(p.data) AND json_type(p.data, '$.text') IN ('text', 'integer', 'real')
-                  THEN CAST(json_extract(p.data, '$.text') AS TEXT)
-              END AS textValue
-            FROM parts p
-            WHERE p.time_created BETWEEN -8640000000000000 AND 8640000000000000
-              ${reached.sql}
-              ${placed.sql}
-          ),
+          WITH parsed AS (${PARSED_PARTS} ${reached.sql} ${placed.sql}),
           summaries AS (
             SELECT
               sid,
@@ -540,11 +570,7 @@ export class OpenCodeSource implements Source {
               MAX(timestamp) AS updatedAt,
               COUNT(*) AS messageCount
             FROM parsed
-            WHERE role IN ('user', 'assistant')
-              AND (
-                partType IN ('tool-invocation', 'tool-call', 'tool-result', 'tool')
-                OR (partType IN ('text', 'reasoning') AND COALESCE(textValue, '') <> '')
-              )
+            WHERE ${READABLE_PART}
             GROUP BY sid
             HAVING MAX(timestamp) >= ? AND MAX(timestamp) <= ?
           ),

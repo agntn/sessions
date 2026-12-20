@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
   createEventBus,
@@ -63,6 +64,9 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("CLAUDE_CONFIG_DIR", "");
   vi.stubEnv("CODEX_HOME", "");
+  vi.stubEnv("GROK_HOME", "");
+  vi.stubEnv("HERMES_HOME", "");
+  vi.stubEnv("VIBE_HOME", "");
 });
 
 afterEach(() => {
@@ -81,6 +85,32 @@ describe("Pi extension prompt", () => {
       [
         "Last active: 2026-12-01T00:00:00.000Z",
         'Read its latest turns: sessions_read({ source: "pi", sessionId: "before", fromEnd: true, limit: 20 })',
+      ].join("\n"),
+    );
+  });
+
+  it("points Pi at a newer database session in a subdirectory", async () => {
+    transcript("older", "/work/app", Date.UTC(2026, 11, 1) / 1000);
+    const dir = join(home, ".local/share/mastracode");
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "mastra.db"));
+    try {
+      db.exec(`
+        CREATE TABLE mastra_threads (id TEXT PRIMARY KEY, metadata TEXT, updatedAt TEXT);
+        CREATE TABLE mastra_messages (thread_id TEXT, createdAt TEXT, role TEXT, content TEXT);
+        INSERT INTO mastra_threads VALUES
+          ('later', '{"projectPath":"/work/app/src"}', '2026-12-02T00:00:00.000Z');
+        INSERT INTO mastra_messages VALUES ('later', '2026-12-02T00:00:00.000Z', 'user', 'hi');
+      `);
+    } finally {
+      db.close();
+    }
+
+    expect((await firstRun("/work/app"))?.["last_session"]).toBe(
+      [
+        "Last active: 2026-12-02T00:00:00.000Z",
+        'Directory: "/work/app/src"',
+        'Read its latest turns: sessions_read({ source: "mastra", sessionId: "later", fromEnd: true, limit: 20 })',
       ].join("\n"),
     );
   });

@@ -39,7 +39,7 @@ npx @agntn/sessions list --last-hours 24
 
 ```text
 Sources: claude. Last activity: since=2026-11-24T16:41:41.269Z (inclusive). Reuse these bounds instead of lastHours when paging.
-claude	7f3c2a10-5b8e-4d21-9c6a-0e4f1b2d3a91	4 messages	2026-11-25T16:02:40.935Z	/work/shop	Why is CI red again?
+claude  7f3c2a10-5b8e-4d21-9c6a-0e4f1b2d3a91  4 messages  2026-11-25T16:02:40.935Z  /work/shop  Why is CI red again?
 ```
 
 After a local install, `pnpm exec sessions` gives you the bare `sessions` command below. Or run `pnpm add -g @agntn/sessions` once and keep it around.
@@ -83,6 +83,8 @@ And you're off. Moved your archive? Pass `create("claude", { path: "/custom/clau
 Waiting for the next reply? No need to catch up on yesterday. Call `createSource("claude").resume(path, { from: "end" })` and pass the returned `position` to the next `resume(path, { position })`. With Codex, a skipped turn can leave the model unknown until the next `turn_context`.
 
 `pendingEnd: true`? Even the next reply could count as yesterday. Pass `position` to skip the first readable snapshot, or call `resume(path)` to keep the whole chat.
+
+Which harness was that again? `await lastSession(process.cwd())` finds the latest session here or below, even if it lives in a database.
 
 More in the [public exports](./src/index.ts), [window types](./src/tool-reader.ts), [session contract](./src/core/session.ts) and [message types](./src/core/types.ts).
 

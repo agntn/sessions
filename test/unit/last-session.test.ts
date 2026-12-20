@@ -57,6 +57,9 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("CLAUDE_CONFIG_DIR", "");
   vi.stubEnv("CODEX_HOME", "");
+  vi.stubEnv("GROK_HOME", "");
+  vi.stubEnv("HERMES_HOME", "");
+  vi.stubEnv("VIBE_HOME", "");
 });
 
 afterEach(() => {
@@ -128,6 +131,34 @@ describe("lastSession", () => {
     });
 
     expect((await lastSession("/work/app"))?.sessionId).toBe("pi");
+  });
+
+  it("still finds the previous session when a database is unreadable", async () => {
+    write(".hermes/state.db", ["not SQLite"], 2_000);
+    pi("previous", "/work/app", 1_000);
+
+    expect((await lastSession("/work/app"))?.sessionId).toBe("previous");
+  });
+
+  it("compares native matches with file writes before suggesting a read", async () => {
+    const dir = ".grok/sessions/project/prev";
+    write(`${dir}/summary.json`, [{ info: { cwd: "/work/app/src" } }], 2_000);
+    write(
+      `${dir}/chat_history.jsonl`,
+      [{ type: "user", content: [{ type: "text", text: "hi" }] }],
+      2_000,
+    );
+    pi("older", "/work/app", 1_000);
+
+    expect(await lastSession("/work/app")).toEqual({
+      source: "grok",
+      sessionId: "prev",
+      cwd: "/work/app/src",
+      updatedAt: 2_000_000,
+    });
+    expect((await lastSession("/work/app", { exclude: "prev" }))?.sessionId).toBe("older");
+    pi("newer", "/work/app", 3_000);
+    expect((await lastSession("/work/app"))?.sessionId).toBe("newer");
   });
 
   it("passes over a newer session from a sibling directory", async () => {

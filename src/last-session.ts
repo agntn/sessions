@@ -1,24 +1,15 @@
-/** The newest session file that ran in a directory, found by file time instead of a full scan. */
+/** Find the last session without replaying the archive. */
 
 import { assertDirectory, directoryPrefix, inDirectory } from "./core/cwd.ts";
 import { quoted } from "./core/text.ts";
-import type { Source, SourceFile } from "./core/types.ts";
+import type { LastSession, Source, SourceFile } from "./core/types.ts";
 import { createSource, sources } from "./sources/index.ts";
-
-/** Where and when a directory last had a session. */
-export interface LastSession {
-  readonly source: string;
-  readonly sessionId: string;
-  /** Epoch milliseconds of the file's last write. */
-  readonly updatedAt: number;
-  readonly cwd: string;
-}
 
 /** How {@link lastSession} looks. */
 export interface LastSessionOptions {
   /** The session asking, so it doesn't find itself. */
   readonly exclude?: string;
-  /** Harnesses to look in. Defaults to every one that keeps a file per session. */
+  /** Harnesses to check. Defaults to all available sources. */
   readonly sources?: readonly string[];
 }
 
@@ -29,18 +20,7 @@ interface Candidate {
 }
 
 /**
- * Adapters that can name a file's directory, for the harnesses asked about.
- * @param names - Harness names, or undefined for all.
- * @returns {Source[]} The available ones with `files()` and `directory()`.
- */
-function fileSources(names: readonly string[] | undefined): Source[] {
-  return (names ?? sources())
-    .map((name) => createSource(name))
-    .filter((source) => source.files && source.directory && source.available());
-}
-
-/**
- * Runs a source call; an unreadable source, even one throwing synchronously, gives nothing.
+ * An unreadable source shouldn't hide the rest.
  * @param call - The call.
  * @returns {Promise<T | undefined>} Its result.
  */
@@ -53,7 +33,20 @@ async function settle<T>(call: () => Promise<T> | undefined): Promise<T | undefi
 }
 
 /**
- * Every session file of these harnesses, newest write first.
+ * The best native match sets a cutoff for file reads.
+ * @param matches - One result per native lookup.
+ * @returns {LastSession | undefined} Newest match.
+ */
+function latest(matches: readonly (LastSession | undefined)[]): LastSession | undefined {
+  let newest: LastSession | undefined;
+  for (const match of matches) {
+    if (match && (!newest || match.updatedAt > newest.updatedAt)) newest = match;
+  }
+  return newest;
+}
+
+/**
+ * Newest writes first, across all file sources.
  * @param adapters - Sources with `files()`.
  * @returns {Promise<Candidate[]>} The files, each with its source.
  */
@@ -68,8 +61,7 @@ async function newestFirst(adapters: readonly Readonly<Source>[]): Promise<Candi
 }
 
 /**
- * The newest session that ran in `cwd` or below, judged by file time and each file's first records.
- * Harnesses with one shared database keep no file per session, so they aren't looked at.
+ * The newest session in `cwd` or below, across harnesses.
  * @param cwd - Absolute directory.
  * @param options - Session to skip and harnesses to look in.
  * @returns {Promise<LastSession | undefined>} The session, or nothing when none ran there.
@@ -81,7 +73,20 @@ export async function lastSession(
 ): Promise<LastSession | undefined> {
   assertDirectory(cwd);
   const prefix = directoryPrefix(cwd);
-  for (const { file, source } of await newestFirst(fileSources(options.sources))) {
+  const adapters = (options.sources ?? sources())
+    .map((name) => createSource(name))
+    .filter((source) => source.available());
+  const [files, matches] = await Promise.all([
+    newestFirst(adapters.filter((source) => source.files && source.directory !== undefined)),
+    Promise.all(
+      adapters
+        .filter((source) => source.lastSession !== undefined)
+        .map((source) => settle(() => source.lastSession?.(cwd, options.exclude))),
+    ),
+  ]);
+  const newest = latest(matches);
+  for (const { file, source } of files) {
+    if (newest && file.mtime < newest.updatedAt) break;
     if (file.sessionId === options.exclude) continue;
     const directory = await settle(() => source.directory?.(file.path));
     if (directory !== undefined && inDirectory(directory, prefix)) {
@@ -93,14 +98,14 @@ export async function lastSession(
       };
     }
   }
-  return undefined;
+  return newest;
 }
 
 /** Latest messages the hint reads, fewer than the tool's default window. */
 const CATCH_UP_LIMIT = 20;
 
 /**
- * Quotes file text for the prompt; angle brackets escape too, so it can't close the section tag.
+ * Escape angle brackets too, or a name could close the section.
  * @param value - A harness name, session id or directory.
  * @returns {string} A one-line JSON string literal.
  */
@@ -111,7 +116,7 @@ function promptText(value: string): string {
 }
 
 /**
- * A prompt section with a ready read call, quoted, since its id and directory come from the file.
+ * A prompt section with a ready read call.
  * @param session - What {@link lastSession} found.
  * @param cwd - The directory the agent runs in now.
  * @returns {string} Lines for the system prompt.

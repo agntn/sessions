@@ -184,6 +184,15 @@ export interface SourceSummaryWindow {
   readonly sessions: readonly SourceSessionSummary[];
 }
 
+/** Where and when a directory last had a session. */
+export interface LastSession {
+  readonly source: string;
+  readonly sessionId: string;
+  /** Last activity or file write, in epoch milliseconds. */
+  readonly updatedAt: number;
+  readonly cwd: string;
+}
+
 /** Native parser contract used by streaming and bounded reads. */
 export interface Source {
   readonly name: string;
@@ -193,6 +202,8 @@ export interface Source {
   files?(): Promise<SourceFile[]>;
   /** Where a file from `files()` ran, read from its first records only. */
   directory?(path: string): Promise<string | undefined>;
+  /** Newest match under cwd without reading the conversations. */
+  lastSession?(cwd: string, exclude?: string): Promise<LastSession | undefined>;
   /** Picks a file from `files()` up where its last read stopped. A cut last line waits. */
   resume?(path: string, options?: SourceResumeOptions): Promise<SourceFileRead>;
   /** A native projection that applies every field of `filter` before `offset` and `limit`. */

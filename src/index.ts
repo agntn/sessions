@@ -5,6 +5,7 @@ export type { Session, SessionReader } from "./core/session.ts";
 export type {
   Block,
   BlockType,
+  LastSession,
   Message,
   Model,
   Source,
@@ -23,7 +24,7 @@ export type {
 } from "./core/types.ts";
 export { listSourceSessions, readSourceSession, readSourceSessionTail } from "./tool-reader.ts";
 export { lastSession, lastSessionPrompt } from "./last-session.ts";
-export type { LastSession, LastSessionOptions } from "./last-session.ts";
+export type { LastSessionOptions } from "./last-session.ts";
 export type {
   ToolListOptions as SessionListOptions,
   ToolReadOptions as SessionReadOptions,

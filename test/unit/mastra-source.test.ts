@@ -15,6 +15,19 @@ interface Row {
   readonly thread_id: string;
 }
 
+interface Thread {
+  readonly id: string;
+  readonly cwd?: string;
+  readonly updatedAt: string;
+}
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS mastra_messages (id TEXT, thread_id TEXT, content TEXT, role TEXT,
+    type TEXT, createdAt TEXT, resourceId TEXT);
+  CREATE TABLE IF NOT EXISTS mastra_threads (id TEXT PRIMARY KEY, resourceId TEXT NOT NULL,
+    title TEXT NOT NULL, metadata TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+`;
+
 let directory: string;
 let dbPath: string;
 
@@ -22,17 +35,30 @@ let dbPath: string;
 function database(...rows: readonly Row[]): void {
   const db = new DatabaseSync(dbPath);
   try {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS mastra_messages (id TEXT, thread_id TEXT, content TEXT, role TEXT,
-        type TEXT, createdAt TEXT, resourceId TEXT);
-      CREATE TABLE IF NOT EXISTS mastra_threads (id TEXT PRIMARY KEY, resourceId TEXT, title TEXT,
-        metadata TEXT);
-    `);
+    db.exec(SCHEMA);
     const insert = db.prepare(
       "INSERT INTO mastra_messages (rowid, id, thread_id, content, role, createdAt) VALUES (?, ?, ?, ?, ?, ?)",
     );
     for (const { rowId, role, content, createdAt, thread_id } of rows) {
       insert.run(rowId, String(rowId), thread_id, content, role, createdAt);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/* Writes threads with JSONB metadata, as Mastra Code stores them. */
+function threads(...entries: readonly Thread[]): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(SCHEMA);
+    const insert = db.prepare(
+      `INSERT INTO mastra_threads (id, resourceId, title, metadata, createdAt, updatedAt)
+       VALUES (?, 'resource', 'thread', jsonb(?), ?, ?)`,
+    );
+    for (const { id, cwd, updatedAt } of entries) {
+      const metadata = JSON.stringify(cwd === undefined ? {} : { projectPath: cwd });
+      insert.run(id, metadata, updatedAt, updatedAt);
     }
   } finally {
     db.close();
@@ -277,6 +303,45 @@ describe("MastraSource", () => {
       mastraCreatedAt: "2026-03-10T12:00:00.000Z",
       mastraRowId: "42",
     });
+  });
+
+  it("finds the newest thread in a directory by updatedAt", async () => {
+    threads(
+      { id: "root", cwd: "/work/app", updatedAt: "2026-11-01T10:00:00.000Z" },
+      { id: "nested", cwd: "/work/app/src", updatedAt: "2026-11-01T10:05:00.000Z" },
+      { id: "sibling", cwd: "/work/app-two", updatedAt: "2026-11-01T11:00:00.000Z" },
+      { id: "homeless", updatedAt: "2026-11-01T12:00:00.000Z" },
+      { id: "broken", cwd: "/work/app", updatedAt: "not-a-date" },
+    );
+
+    expect(await new MastraSource(dbPath).lastSession("/work/app")).toEqual({
+      source: "mastra",
+      sessionId: "nested",
+      updatedAt: Date.parse("2026-11-01T10:05:00.000Z"),
+      cwd: "/work/app/src",
+    });
+  });
+
+  it("skips the excluded thread and ignores siblings on a tie", async () => {
+    threads(
+      { id: "a-current", cwd: "/work/app", updatedAt: "2026-11-01T10:00:00.000Z" },
+      {
+        id: "b-previous",
+        cwd: "/work/app/packages",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      },
+      { id: "c-sibling", cwd: "/work/app-two", updatedAt: "2026-11-01T11:00:00.000Z" },
+    );
+    const source = new MastraSource(dbPath);
+
+    expect(await source.lastSession("/work/app")).toMatchObject({ sessionId: "a-current" });
+    expect(await source.lastSession("/work/app", "a-current")).toEqual({
+      source: "mastra",
+      sessionId: "b-previous",
+      updatedAt: Date.parse("2026-11-01T10:00:00.000Z"),
+      cwd: "/work/app/packages",
+    });
+    expect(await source.lastSession("/work/missing")).toBeUndefined();
   });
 
   it("always closes database connection", async () => {

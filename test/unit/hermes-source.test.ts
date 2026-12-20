@@ -11,7 +11,7 @@ import { listSourceSessions, readSourceSession } from "../../src/tool-reader.ts"
 const SCHEMA = `
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT, parent_session_id TEXT,
-  started_at REAL NOT NULL, ended_at REAL, title TEXT, cwd TEXT);
+  started_at REAL NOT NULL, ended_at REAL, title TEXT, cwd TEXT, last_activity_at REAL);
 CREATE TABLE messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),
   role TEXT NOT NULL, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT,
@@ -76,17 +76,27 @@ const INSERT_MESSAGE = `INSERT INTO messages (session_id, role, timestamp, conte
 
 /* Writes the sessions, then the rows in order, so row ids follow the array. */
 function database(
-  sessions: readonly (readonly [string, string, Readonly<Record<string, string>>?])[],
+  sessions: readonly (readonly [string, string, Readonly<Record<string, string | number>>?])[],
   rows: readonly Row[],
 ): void {
   const db = new DatabaseSync(dbPath);
   try {
     db.exec(SCHEMA);
     const session = db.prepare(
-      "INSERT INTO sessions (id, source, started_at, title, cwd, parent_session_id) VALUES (?, ?, ?, ?, ?, ?)",
+      `INSERT INTO sessions
+        (id, source, started_at, title, cwd, parent_session_id, last_activity_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const [id, source, extra = {}] of sessions) {
-      session.run(id, source, T0, extra.title ?? null, extra.cwd ?? null, extra.parent ?? null);
+      session.run(
+        id,
+        source,
+        extra.started ?? T0,
+        extra.title ?? null,
+        extra.cwd ?? null,
+        extra.parent ?? null,
+        extra.lastActivity ?? null,
+      );
     }
     const message = db.prepare(INSERT_MESSAGE);
     db.exec("BEGIN");
@@ -389,6 +399,47 @@ describe("Hermes source", () => {
 
     expect(window).toMatchObject({ total: 3, indices: [1], nextMessage: 2 });
     expect(window.messages[0]?.blocks[0]?.text).toBe("b");
+  });
+
+  it("finds the newest session in a directory by effective activity", async () => {
+    database(
+      [
+        ["root", "cli", { cwd: "/work/app", started: T0 + 50 }],
+        ["nested", "cli", { cwd: "/work/app/src", started: T0, lastActivity: T0 + 100 }],
+        ["sibling", "cli", { cwd: "/work/app-two", started: T0 + 200 }],
+        ["other", "cli", { cwd: "/work/other", started: T0 + 300 }],
+        ["homeless", "cli", { started: T0 + 400 }],
+      ],
+      [{ session: "nested", role: "user", content: "here", at: T0 + 100 }],
+    );
+
+    expect(await new HermesSource(dbPath).lastSession("/work/app")).toEqual({
+      source: "hermes",
+      sessionId: "nested",
+      updatedAt: (T0 + 100) * 1000,
+      cwd: "/work/app/src",
+    });
+  });
+
+  it("skips the excluded session and ignores siblings on a tie", async () => {
+    database(
+      [
+        ["current", "cli", { cwd: "/work/app", started: T0 + 10 }],
+        ["previous", "cli", { cwd: "/work/app/packages", started: T0 + 10 }],
+        ["sibling", "cli", { cwd: "/work/app-two", started: T0 + 20 }],
+      ],
+      [],
+    );
+    const source = new HermesSource(dbPath);
+
+    expect(await source.lastSession("/work/app")).toMatchObject({ sessionId: "current" });
+    expect(await source.lastSession("/work/app", "current")).toEqual({
+      source: "hermes",
+      sessionId: "previous",
+      updatedAt: (T0 + 10) * 1000,
+      cwd: "/work/app/packages",
+    });
+    expect(await source.lastSession("/work/missing")).toBeUndefined();
   });
 
   it("reads $HERMES_HOME/state.db when no path is passed", async () => {
