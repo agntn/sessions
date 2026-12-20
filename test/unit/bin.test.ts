@@ -76,7 +76,7 @@ function copyOf(parent: string, entries: readonly string[]): string {
   return copy;
 }
 
-const toolNames = ["sessions_sources", "sessions_list", "sessions_read"];
+const toolNames = ["sessions_sources", "sessions_list", "sessions_read", "sessions_skills"];
 
 /**
  * Starts `mcp` from the built bin of the checkout and connects a client of one protocol era.

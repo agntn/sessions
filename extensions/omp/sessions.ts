@@ -176,7 +176,7 @@ const renderers: Record<string, OmpRenderers> = {
 export default async function sessionsExtension(pi: ExtensionAPI): Promise<void> {
   pi.setLabel("Sessions");
   const { sessionsTools } = await loadTools();
-  const [sources, list, read] = sessionsTools;
+  const [sources, list, read, skills] = sessionsTools;
   const tools = [
     sources,
     defineTool({
@@ -187,6 +187,7 @@ export default async function sessionsExtension(pi: ExtensionAPI): Promise<void>
       ...read,
       execute: (params, context) => read.execute(readParams(params), context),
     }),
+    skills,
   ];
   registerOmpTools(pi, tools, { renderers });
 }

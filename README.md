@@ -14,7 +14,7 @@ The conversation you need is in another harness. Of course it is. `@agntn/sessio
 ## ✨ Features
 
 - 🧩 **Fourteen harnesses, one shape.** Stop juggling fourteen session formats.
-- 🤖 **Agents included.** Three read-only tools, written once and wired into five hosts.
+- 🤖 **Agents included.** Read-only tools, written once and wired into five hosts.
 - 📖 **Bounded reads.** Continue where you left off, even in the middle of a block.
 - 📁 **Directory filter.** Match a working directory and everything below it with `cwd`.
 - 🚦 **Honest errors.** Tool results keep the harness's own `isError`. No flag means unknown, not success.
@@ -111,15 +111,18 @@ OpenBot keeps no tool calls. Each message's `context` names the `providerSession
 
 ## 🤖 Agent tools
 
-Three read-only tools, the same in MCP, [Pi](https://pi.dev), [OMP](https://omp.sh), the AI SDK and the CLI:
+The same read-only tools in MCP, [Pi](https://pi.dev), [OMP](https://omp.sh), the AI SDK and the CLI:
 
 | Tool               | What you get                                                                                        |
 | ------------------ | --------------------------------------------------------------------------------------------------- |
 | `sessions_sources` | Supported harnesses and local data availability                                                     |
 | `sessions_list`    | Session IDs, message counts, last activity, working directories, owners, and snippets, newest first |
 | `sessions_read`    | A bounded message window from one exact session ID                                                  |
+| `sessions_skills`  | One skill listing as Claude saw it, in recorded order                                               |
 
-One call with `{ "lastHours": 24 }` covers every available harness. Read the interesting conversation, not the whole haystack. Same prompt in four repos? Four identical snippets. A fine collection of mystery twins. Filter with `{ "cwd": "/work/project" }`. Sessions without a recorded directory never match.
+One `sessions_list` call with `{ "lastHours": 24 }` covers every available harness. Read the interesting conversation, not the whole haystack. Same prompt in four repos? Four identical snippets. A fine collection of mystery twins. Filter with `{ "cwd": "/work/project" }`. Sessions without a recorded directory never match.
+
+`sessions skills SESSION_ID` or `readClaudeSkillListing(sessionId)` reads the menu, not the order. A listing doesn't say which skills Claude opened. To continue, pass `next.listing` and `next.offset` as `--listing` and `--offset` or spread `next` into the library options. No record? The tool reports `unknown`, the library returns `undefined`.
 
 ### MCP
 
@@ -155,7 +158,7 @@ Both load the [same tool definitions](./src/tools.ts) as MCP and the CLI.
 
 ### AI SDK
 
-One import gives your `generateText` loop all three session tools. No wrappers.
+One import gives your `generateText` loop all the session tools. No wrappers.
 
 ```bash
 pnpm add @agntn/sessions ai @ai-sdk/anthropic
@@ -174,7 +177,7 @@ const { text } = await generateText({
 });
 ```
 
-Your model can catch up on yesterday's conversations with other models. It gets the same text an MCP client reads. All three tools only read, so none waits for approval.
+Your model can catch up on yesterday's conversations with other models. It gets the same text an MCP client reads. All the tools only read, so none waits for approval.
 
 ### CLI
 

@@ -3,5 +3,5 @@
 import { toAiTools, type AiTools } from "@agntn/tools/ai";
 import { sessionsTools } from "./tools.ts";
 
-/** Every sessions tool under its MCP name. All three only read, so none waits for approval. */
+/** Every sessions tool under its MCP name. All are read-only. */
 export const sessionsAiTools: AiTools<typeof sessionsTools> = toAiTools(sessionsTools);

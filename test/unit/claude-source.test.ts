@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { mkdtempSync } from "node:fs";
 import type { Message, SourceReadOptions, SourceRecord } from "../../src/core/types.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
+import { readClaudeSkillListing } from "../../src/index.ts";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createMcpServer } from "../../src/mcp.ts";
 
 let directory: string | undefined;
 afterEach(() => {
@@ -27,6 +30,107 @@ async function collect(
 }
 
 describe("ClaudeSource", () => {
+  it("rejects invalid listing positions and budgets before reading", async () => {
+    await expect(readClaudeSkillListing(" ", {})).rejects.toThrow("session ID");
+    for (const options of [
+      { listing: -1 },
+      { offset: 0.5 },
+      { maxChars: 1 },
+      { maxChars: 100_001 },
+    ]) {
+      await expect(readClaudeSkillListing("chat", options)).rejects.toThrow(RangeError);
+    }
+  });
+
+  it("pages recorded catalogs without numbering them as messages", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    const listing = (content: string) =>
+      JSON.stringify({
+        type: "attachment",
+        attachment: { type: "skill_listing", content },
+        timestamp: "2026-01-01T00:00:00Z",
+      });
+    const text = "a𐐀\n ";
+    writeFileSync(
+      join(directory, "chat.jsonl"),
+      [
+        userLine("first"),
+        listing(text),
+        JSON.stringify({ type: "attachment", attachment: { type: "other", content: "private" } }),
+        userLine("second"),
+        listing("revised"),
+      ].join("\n"),
+    );
+    const options = { path: directory, maxChars: 2 };
+    const first = await readClaudeSkillListing("chat", options);
+    expect(first).toEqual({
+      type: "skill_listing",
+      timestamp: Date.UTC(2026, 0),
+      content: "a",
+      status: "truncated",
+      listing: 0,
+      offset: 0,
+      next: { listing: 0, offset: 1 },
+    });
+    const rest = await readClaudeSkillListing("chat", { path: directory, ...first?.next });
+    expect(`${first?.content}${rest?.content}`).toBe(text);
+    expect(rest).toMatchObject({ status: "complete", next: { listing: 1, offset: 0 } });
+    expect(await readClaudeSkillListing("chat", { path: directory, ...rest?.next })).toEqual({
+      type: "skill_listing",
+      timestamp: Date.UTC(2026, 0),
+      content: "revised",
+      status: "complete",
+      listing: 1,
+      offset: 0,
+    });
+    await expect(readClaudeSkillListing("chat", { ...options, offset: 2 })).rejects.toThrow(
+      "boundary",
+    );
+    const messages = await collect(new ClaudeSource(directory));
+    expect(messages.map((message) => message.blocks)).toEqual([
+      [{ type: "text", text: "first" }],
+      [{ type: "text", text: "second" }],
+    ]);
+  });
+
+  it("returns attachment-only slices and their continuation in MCP text", async () => {
+    directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+    writeFileSync(
+      join(directory, "only.jsonl"),
+      JSON.stringify({
+        type: "attachment",
+        attachment: { type: "skill_listing", content: "ab\ncd" },
+      }),
+    );
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    const server = createMcpServer();
+    const client = new Client({ name: "sessions-test", version: "1.0.0" });
+    try {
+      await Promise.all([server.connect(peer), client.connect(transport)]);
+      const result = await client.callTool({
+        name: "sessions_skills",
+        arguments: { path: directory, sessionId: "only", maxChars: 3 },
+      });
+      const part = result.content[0];
+      if (part?.type !== "text") throw new Error("Missing listing text");
+      expect(JSON.parse(part.text)).toEqual({
+        type: "skill_listing",
+        listing: 0,
+        offset: 0,
+        content: "ab\n",
+        status: "truncated",
+        next: { listing: 0, offset: 3 },
+      });
+      const missing = await client.callTool({
+        name: "sessions_skills",
+        arguments: { path: directory, sessionId: "absent" },
+      });
+      expect(missing.content).toEqual([{ type: "text", text: '{"status":"unknown"}' }]);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
   it("reads $CLAUDE_CONFIG_DIR/projects when no path is passed", async () => {
     directory = mkdtempSync(join(tmpdir(), "sessions-claude-"));
     for (const [root, id] of [

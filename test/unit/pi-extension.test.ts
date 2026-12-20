@@ -99,6 +99,7 @@ describe("Pi extension", () => {
     expect([...runtime.tools.keys()].sort()).toEqual([
       "sessions_list",
       "sessions_read",
+      "sessions_skills",
       "sessions_sources",
     ]);
     const list = runtime.tools.get("sessions_list") as {

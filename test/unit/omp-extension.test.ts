@@ -75,11 +75,16 @@ afterEach(() => {
 });
 
 describe("OMP extension", () => {
-  it("registers the three session readers with the shared schemas", async () => {
+  it("registers the session readers with the shared schemas", async () => {
     const { label, tools } = await registerExtension();
 
     expect(label).toBe("Sessions");
-    expect([...tools.keys()]).toEqual(["sessions_sources", "sessions_list", "sessions_read"]);
+    expect([...tools.keys()]).toEqual([
+      "sessions_sources",
+      "sessions_list",
+      "sessions_read",
+      "sessions_skills",
+    ]);
     for (const definition of sessionsTools) {
       const tool = requireTool(tools, definition.name);
       expect(tool.approval).toBe("read");

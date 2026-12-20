@@ -1,5 +1,7 @@
 export { allSources, create, createSource, has, sources } from "./sources/index.ts";
 export type { SourceOptions } from "./sources/index.ts";
+export { readClaudeSkillListing } from "./sources/claude.ts";
+export type { ClaudeSkillListing, SkillListingPosition } from "./sources/claude.ts";
 export { createSessionReader } from "./core/session.ts";
 export type { Session, SessionReader } from "./core/session.ts";
 export type {
