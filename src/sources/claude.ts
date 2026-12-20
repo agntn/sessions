@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { home, osUser } from "../core/env.ts";
+import { SourcePathError } from "../core/errors.ts";
+import { DEFAULT_OUTPUT_CHARS, MAX_OUTPUT_CHARS } from "../limits.ts";
 import type {
   Block,
   Channel,
@@ -353,6 +355,109 @@ function defaultProjectsDir(): string {
   return join(override || join(home(), ".claude"), "projects");
 }
 
+function sessionFiles(directory: string, sessionId?: string): SessionFile[] {
+  const files: SessionFile[] = [];
+  for (const path of walkJsonl(directory, sessionId)) {
+    files.push({ path, mtime: statSync(path).mtimeMs });
+  }
+  return files.sort((left, right) => left.mtime - right.mtime);
+}
+
+export interface SkillListingPosition {
+  readonly listing: number;
+  readonly offset: number;
+}
+
+export interface ClaudeSkillListing extends SkillListingPosition {
+  readonly type: "skill_listing";
+  readonly timestamp?: number;
+  readonly content: string;
+  readonly status: "complete" | "truncated";
+  readonly next?: SkillListingPosition;
+}
+
+function checkListingBounds(listing: number, offset: number, maxChars: number): void {
+  if (!Number.isSafeInteger(listing) || listing < 0 || !Number.isSafeInteger(offset) || offset < 0)
+    throw new RangeError("listing and offset must be non-negative integers");
+  if (!Number.isInteger(maxChars) || maxChars < 2 || maxChars > MAX_OUTPUT_CHARS)
+    throw new RangeError(`maxChars must be between 2 and ${MAX_OUTPUT_CHARS}`);
+}
+
+function listingDirectory(path?: string): string {
+  const directory = path?.trim() || defaultProjectsDir();
+  const stats = statSync(directory, { throwIfNoEntry: false });
+  if (stats && !stats.isDirectory()) throw new SourcePathError("claude", directory, "directory");
+  return directory;
+}
+
+async function* recordedListings(directory: string, sessionId: string) {
+  if (!sessionId) throw new RangeError("Expected a Claude session ID");
+  for (const file of sessionFiles(directory, sessionId)) {
+    for await (const line of jsonlLines(file.path)) {
+      const entry = parseJsonRecord(line);
+      if (entry?.type !== "attachment" || !isRecord(entry.attachment)) continue;
+      const { type, content } = entry.attachment;
+      if (type !== "skill_listing" || typeof content !== "string") continue;
+      yield { content, timestamp: entry.timestamp };
+    }
+  }
+}
+
+function listingPage(
+  record: Readonly<{ content: string; timestamp: unknown }>,
+  { listing, offset }: SkillListingPosition,
+  maxChars: number,
+): ClaudeSkillListing {
+  const { content } = record;
+  if (offset > content.length || splitsPair(content, offset))
+    throw new RangeError("offset must point to a character boundary within the listing");
+  const limit = offset + maxChars;
+  const end = splitsPair(content, limit) ? limit - 1 : limit;
+  const timestamp = Date.parse(scalarText(record.timestamp) ?? "");
+  const truncated = end < content.length;
+  return {
+    type: "skill_listing",
+    listing,
+    offset,
+    ...(Number.isFinite(timestamp) && { timestamp }),
+    content: content.slice(offset, end),
+    status: truncated ? "truncated" : "complete",
+    ...(truncated && { next: { listing, offset: end } }),
+  };
+}
+
+/**
+ * Read one recorded catalog, not the skills installed today.
+ *
+ * @param sessionId - Exact Claude session ID.
+ * @param options - Projects path, zero-based listing, UTF-16 offset and content budget.
+ * @returns {Promise<ClaudeSkillListing | undefined>} One slice, or undefined if unrecorded.
+ */
+export async function readClaudeSkillListing(
+  sessionId: string,
+  options: Partial<SkillListingPosition> & {
+    readonly path?: string;
+    readonly maxChars?: number;
+  } = {},
+): Promise<ClaudeSkillListing | undefined> {
+  const { listing = 0, offset = 0, maxChars = DEFAULT_OUTPUT_CHARS } = options;
+  checkListingBounds(listing, offset, maxChars);
+  const directory = listingDirectory(options.path);
+  let index = 0;
+  let page: ClaudeSkillListing | undefined;
+  for await (const record of recordedListings(directory, sessionId.trim())) {
+    if (index++ < listing) continue;
+    if (page) return { ...page, next: { listing: listing + 1, offset: 0 } };
+    page = listingPage(record, { listing, offset }, maxChars);
+    if (page.next) return page;
+  }
+  return page;
+}
+
+function splitsPair(text: string, index: number): boolean {
+  return (text.codePointAt(index - 1) ?? 0) > 0xffff;
+}
+
 export class ClaudeSource implements Source {
   name = "claude";
   private projectsDir: string;
@@ -463,11 +568,7 @@ export class ClaudeSource implements Source {
   }
 
   async *read(options?: SourceReadOptions): AsyncGenerator<Message> {
-    const files: SessionFile[] = [];
-    for (const path of walkJsonl(this.projectsDir, options?.sessionId || undefined)) {
-      files.push({ path, mtime: statSync(path).mtimeMs });
-    }
-    files.sort((left, right) => left.mtime - right.mtime);
+    const files = sessionFiles(this.projectsDir, options?.sessionId);
     const active = activeFiles(files, (file) => sessionIdFromPath(file.path), options?.activeSince);
     const chosen = options?.cwd ? await filesInDirectory(active, options.cwd) : active;
     for (const file of chosen) yield* this.readFile(file, options?.onRecord);

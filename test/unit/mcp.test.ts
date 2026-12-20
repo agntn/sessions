@@ -71,7 +71,7 @@ afterEach(async () => {
 });
 
 describe("sessions MCP server", () => {
-  it("advertises the three reading tools as read-only", async () => {
+  it("advertises the session tools as read-only", async () => {
     const client = await connectTestClient();
 
     const response = await client.listTools();
@@ -80,6 +80,7 @@ describe("sessions MCP server", () => {
       "sessions_sources",
       "sessions_list",
       "sessions_read",
+      "sessions_skills",
     ]);
     expect(response.tools[1]?.inputSchema.required ?? []).not.toContain("source");
     expect(response.tools[1]?.inputSchema.properties).toHaveProperty("lastHours");

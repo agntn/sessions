@@ -36,6 +36,7 @@ import {
 } from "./limits.ts";
 import { allSources } from "./index.ts";
 import type { SourceOptions } from "./index.ts";
+import { readClaudeSkillListing, type ClaudeSkillListing } from "./sources/claude.ts";
 import { createSource } from "./sources/index.ts";
 import {
   listSourceSessions,
@@ -49,6 +50,21 @@ import {
 export interface ToolResult<TDetails> {
   content: Array<{ type: "text"; text: string }>;
   details: TDetails;
+}
+
+export async function readSkills(
+  params: Readonly<{
+    sessionId: string;
+    path?: string;
+    listing?: number;
+    offset?: number;
+    maxChars?: number;
+  }>,
+): Promise<ToolResult<ClaudeSkillListing | { status: "unknown" }>> {
+  const details = (await readClaudeSkillListing(params.sessionId, params)) ?? {
+    status: "unknown" as const,
+  };
+  return { content: [{ type: "text", text: JSON.stringify(details) }], details };
 }
 
 /** Session metadata without the message bodies. */
