@@ -55,33 +55,22 @@ function projectArchive(db: Readonly<DatabaseSync>): void {
       FROM session_part p JOIN session_message m ON m.id = p.message_id
       WHERE m.type = 'assistant';
     `);
-    if (legacy) {
-      db.exec(`
-        CREATE TEMP VIEW current_sessions AS
-        SELECT id, directory FROM session_v2 s
-        WHERE EXISTS (SELECT 1 FROM current_parts p WHERE p.session_id = s.id AND p.role = 'assistant')
-           OR NOT EXISTS (SELECT 1 FROM part p WHERE p.session_id = s.id);
-      `);
-      directories.push("SELECT id, directory FROM current_sessions");
-      parts.push(
-        "SELECT * FROM current_parts p WHERE EXISTS (SELECT 1 FROM current_sessions WHERE id = p.session_id)",
-      );
-    } else {
-      directories.push("SELECT id, directory FROM session_v2");
-      parts.push("SELECT * FROM current_parts");
-    }
+    directories.push("SELECT id, directory FROM session_v2");
+    parts.push(
+      legacy
+        ? "SELECT * FROM current_parts p WHERE EXISTS (SELECT 1 FROM session_v2 WHERE id = p.session_id)"
+        : "SELECT * FROM current_parts",
+    );
   }
   if (legacy) {
-    const legacyOnly = current
-      ? "WHERE NOT EXISTS (SELECT 1 FROM current_sessions WHERE id = s.id)"
-      : "";
+    const legacyOnly = current ? "WHERE NOT EXISTS (SELECT 1 FROM session_v2 WHERE id = s.id)" : "";
     directories.push(`SELECT id, directory FROM session s ${legacyOnly}`);
     parts.push(`
       SELECT p.session_id, p.message_id, p.time_created, p.rowid AS seq, 0 AS ordinal,
         CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END AS role,
         m.data AS metadata, 0 AS v2, p.data
       FROM part p JOIN message m ON m.id = p.message_id
-      ${current ? "WHERE NOT EXISTS (SELECT 1 FROM current_sessions WHERE id = p.session_id)" : ""}
+      ${current ? "WHERE NOT EXISTS (SELECT 1 FROM session_v2 WHERE id = p.session_id)" : ""}
     `);
   }
   db.exec(`
