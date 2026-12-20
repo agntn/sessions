@@ -506,9 +506,12 @@ describe("VibeSource", () => {
   });
 
   it("finds the newest store under cwd from native metadata", async () => {
-    const older = writeStore("older", { cwd: "/work/app" });
-    const newer = writeStore("newer", { cwd: "/work/app/src" });
-    const sibling = writeStore("sibling", { cwd: "/work/app-two" });
+    const inline = [said("user", "hi")];
+    const older = writeStore("older", { cwd: "/work/app", inline });
+    const newer = writeStore("newer", { cwd: "/work/app/src", inline });
+    const sibling = writeStore("sibling", { cwd: "/work/app-two", inline });
+    const broken = writeStore("broken", { cwd: "/work/app", chunks: [inline] });
+    rmSync(join(broken, "chunks", `${digest(0)}.json`));
     const stamp = (dir: string, seconds: number) => {
       const time = new Date(seconds * 1000);
       utimesSync(join(dir, "CURRENT"), time, time);
@@ -517,6 +520,7 @@ describe("VibeSource", () => {
     stamp(older, 1_000);
     stamp(newer, 3_000);
     stamp(sibling, 4_000);
+    stamp(broken, 5_000);
     const source = new VibeSource(root);
 
     expect(await source.lastSession("/work/app")).toEqual({
@@ -530,8 +534,9 @@ describe("VibeSource", () => {
   });
 
   it("skips Vibe stores without a working directory and breaks ties by id", async () => {
-    const b = writeStore("b", { cwd: "/work/app" });
-    const a = writeStore("a", { cwd: "/work/app" });
+    const inline = [said("user", "hi")];
+    const b = writeStore("b", { cwd: "/work/app", inline });
+    const a = writeStore("a", { cwd: "/work/app", inline });
     const bare = writeStore("bare", { chunks: [[said("user", "bare")]] });
     const tied = new Date("2026-11-20T00:00:00Z");
     for (const dir of [b, a]) {

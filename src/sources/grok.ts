@@ -870,6 +870,30 @@ async function* records(file: Snapshot): AsyncGenerator<Readonly<Record<string, 
   }
 }
 
+/**
+ * A shared id would splice two projects together.
+ * @param root - Grok sessions directory.
+ * @returns {Map<string, Transcript | undefined>} Duplicate ids map to nothing.
+ */
+function uniqueTranscripts(root: string): Map<string, Transcript | undefined> {
+  const files = new Map<string, Transcript | undefined>();
+  for (const file of transcripts(root)) {
+    const id = sessionIdFromDirectory(file.directory);
+    files.set(id, files.has(id) ? undefined : file);
+  }
+  return files;
+}
+
+async function readable(path: string): Promise<boolean> {
+  try {
+    await using handle = await open(path);
+    const entries = records({ fd: handle.fd, size: (await handle.stat()).size });
+    return !(await entries.next()).done;
+  } catch {
+    return false;
+  }
+}
+
 /** Chat lines carry no clock, so `updates.jsonl` dates them and `summary.json` fills the gaps. */
 export class GrokSource implements Source {
   readonly name = "grok";
@@ -968,9 +992,8 @@ export class GrokSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const prefix = directoryPrefix(cwd);
     let best: LastSession | undefined;
-    for (const file of transcripts(this.sessionsDir)) {
-      const sessionId = sessionIdFromDirectory(file.directory);
-      if (sessionId === exclude) continue;
+    for (const [sessionId, file] of uniqueTranscripts(this.sessionsDir)) {
+      if (!file || sessionId === exclude) continue;
       const summary = readSummary(file.directory);
       const directory = cwdOf(summary);
       if (directory === undefined || !inDirectory(directory, prefix)) continue;
@@ -980,7 +1003,8 @@ export class GrokSource implements Source {
         cwd: directory,
         updatedAt: clockOf(summary, file.mtime).updatedAt,
       };
-      if (best === undefined || newerThan(found, best)) best = found;
+      if ((best === undefined || newerThan(found, best)) && (await readable(file.path)))
+        best = found;
     }
     return best;
   }

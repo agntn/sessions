@@ -499,6 +499,18 @@ export class VibeSource implements Source {
     }
   }
 
+  private async candidate(dir: SessionDir, prefix: string): Promise<LastSession | undefined> {
+    const cwd = workingDirectory(dir.path);
+    if (!cwd || !inDirectory(cwd, prefix)) return undefined;
+    try {
+      const store = await openStore(dir.path);
+      if (!store || this.messages(dir, store).next().done) return undefined;
+      return { source: this.name, sessionId: dir.id, cwd, updatedAt: dir.mtime };
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Check newer stores before opening older metadata.
    * @param cwd - Absolute directory.
@@ -511,9 +523,7 @@ export class VibeSource implements Source {
     for (const dir of this.sessionDirs().reverse()) {
       if (best && dir.mtime < best.updatedAt) break;
       if (dir.id === exclude || (best && best.sessionId < dir.id)) continue;
-      const directory = workingDirectory(dir.path);
-      if (directory === undefined || !inDirectory(directory, prefix)) continue;
-      best = { source: this.name, sessionId: dir.id, cwd: directory, updatedAt: dir.mtime };
+      best = (await this.candidate(dir, prefix)) ?? best;
     }
     return best;
   }

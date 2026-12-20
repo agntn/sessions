@@ -202,7 +202,7 @@ export interface Source {
   files?(): Promise<SourceFile[]>;
   /** Where a file from `files()` ran, read from its first records only. */
   directory?(path: string): Promise<string | undefined>;
-  /** Newest match under cwd without reading the conversations. */
+  /** Newest readable match under cwd. */
   lastSession?(cwd: string, exclude?: string): Promise<LastSession | undefined>;
   /** Picks a file from `files()` up where its last read stopped. A cut last line waits. */
   resume?(path: string, options?: SourceResumeOptions): Promise<SourceFileRead>;

@@ -409,6 +409,7 @@ describe("Hermes source", () => {
         ["sibling", "cli", { cwd: "/work/app-two", started: T0 + 200 }],
         ["other", "cli", { cwd: "/work/other", started: T0 + 300 }],
         ["homeless", "cli", { started: T0 + 400 }],
+        ["empty", "cli", { cwd: "/work/app", started: T0 + 500 }],
       ],
       [{ session: "nested", role: "user", content: "here", at: T0 + 100 }],
     );
@@ -428,7 +429,11 @@ describe("Hermes source", () => {
         ["previous", "cli", { cwd: "/work/app/packages", started: T0 + 10 }],
         ["sibling", "cli", { cwd: "/work/app-two", started: T0 + 20 }],
       ],
-      [],
+      [
+        { session: "current", role: "user", content: "now", at: T0 + 10 },
+        { session: "previous", role: "user", content: "then", at: T0 + 10 },
+        { session: "sibling", role: "user", content: "elsewhere", at: T0 + 20 },
+      ],
     );
     const source = new HermesSource(dbPath);
 

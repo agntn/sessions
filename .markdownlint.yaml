@@ -1,0 +1,4 @@
+# Tabs separate fields in the CLI's TSV output.
+MD010:
+  ignore_code_languages:
+    - tsv

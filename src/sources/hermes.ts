@@ -239,10 +239,12 @@ export class HermesSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const db = await openDatabase(this.dbPath);
     try {
+      const messages = db.prepare(pageSql(true, false, false));
       return latestRow(db, {
         source: this.name,
         cwd,
         exclude,
+        readable: (id) => messages.iterate(id, -1).some((row) => this.message(row) !== undefined),
         sql: `SELECT id, cwd, round(coalesce(last_activity_at, started_at) * 1000) AS updatedAt
               FROM sessions WHERE cwd IS NOT NULL AND cwd <> ''
               ORDER BY coalesce(last_activity_at, started_at) DESC, started_at DESC, id ASC`,

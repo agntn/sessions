@@ -37,9 +37,9 @@ Want to see what happened in the last day? Run this:
 npx @agntn/sessions list --last-hours 24
 ```
 
-```text
+```tsv
 Sources: claude. Last activity: since=2026-11-24T16:41:41.269Z (inclusive). Reuse these bounds instead of lastHours when paging.
-claude  7f3c2a10-5b8e-4d21-9c6a-0e4f1b2d3a91  4 messages  2026-11-25T16:02:40.935Z  /work/shop  Why is CI red again?
+claude	7f3c2a10-5b8e-4d21-9c6a-0e4f1b2d3a91	4 messages	2026-11-25T16:02:40.935Z	/work/shop	Why is CI red again?
 ```
 
 After a local install, `pnpm exec sessions` gives you the bare `sessions` command below. Or run `pnpm add -g @agntn/sessions` once and keep it around.

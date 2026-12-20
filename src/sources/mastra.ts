@@ -122,10 +122,23 @@ export class MastraSource implements Source {
   async lastSession(cwd: string, exclude?: string): Promise<LastSession | undefined> {
     const db = await openDatabase(this.dbPath);
     try {
+      const messages = db.prepare(`
+        SELECT content, createdAt FROM mastra_messages
+        WHERE thread_id = ? AND role IN ('user', 'assistant')`);
       return latestRow(db, {
         source: this.name,
         cwd,
         exclude,
+        readable: (id) =>
+          messages
+            .iterate(id)
+            .some(
+              (row) =>
+                typeof row.content === "string" &&
+                typeof row.createdAt === "string" &&
+                Number.isFinite(Date.parse(row.createdAt)) &&
+                parseContent(row.content).length > 0,
+            ),
         sql: `SELECT id, round(unixepoch(updatedAt, 'subsec') * 1000) AS updatedAt,
                 CASE WHEN json_valid(metadata, 10) THEN json_extract(metadata, '$.projectPath') END AS cwd
               FROM mastra_threads ORDER BY updatedAt DESC, id ASC`,

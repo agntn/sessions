@@ -5,6 +5,7 @@ import { validateInput } from "@agntn/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { lastSession, lastSessionPrompt } from "../../src/last-session.ts";
 import { ClaudeSource } from "../../src/sources/claude.ts";
+import { HermesSource } from "../../src/sources/hermes.ts";
 import * as registry from "../../src/sources/index.ts";
 import { readTool } from "../../src/tools.ts";
 
@@ -136,8 +137,10 @@ describe("lastSession", () => {
   it("still finds the previous session when a database is unreadable", async () => {
     write(".hermes/state.db", ["not SQLite"], 2_000);
     pi("previous", "/work/app", 1_000);
+    const lookup = vi.spyOn(HermesSource.prototype, "lastSession");
 
     expect((await lastSession("/work/app"))?.sessionId).toBe("previous");
+    expect(lookup).toHaveBeenCalledWith("/work/app", undefined);
   });
 
   it("compares native matches with file writes before suggesting a read", async () => {

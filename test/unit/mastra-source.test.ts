@@ -314,6 +314,16 @@ describe("MastraSource", () => {
       { id: "broken", cwd: "/work/app", updatedAt: "not-a-date" },
     );
 
+    threads({ id: "empty", cwd: "/work/app", updatedAt: "2026-11-02T10:00:00.000Z" });
+    database(
+      ...["root", "nested", "sibling", "homeless", "broken"].map((thread_id, rowId) => ({
+        rowId,
+        thread_id,
+        role: "user",
+        content: "hi",
+        createdAt: "2026-11-01T10:00:00.000Z",
+      })),
+    );
     expect(await new MastraSource(dbPath).lastSession("/work/app")).toEqual({
       source: "mastra",
       sessionId: "nested",
@@ -331,6 +341,15 @@ describe("MastraSource", () => {
         updatedAt: "2026-11-01T10:00:00.000Z",
       },
       { id: "c-sibling", cwd: "/work/app-two", updatedAt: "2026-11-01T11:00:00.000Z" },
+    );
+    database(
+      ...["a-current", "b-previous", "c-sibling"].map((thread_id, rowId) => ({
+        rowId,
+        thread_id,
+        role: "user",
+        content: "hi",
+        createdAt: "2026-11-01T10:00:00.000Z",
+      })),
     );
     const source = new MastraSource(dbPath);
 

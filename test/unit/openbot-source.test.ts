@@ -64,11 +64,15 @@ function json(value: unknown): string {
   return `'${JSON.stringify(value).replaceAll("'", "''")}'`;
 }
 
-function threadRow(ordinal: number, message: Readonly<Record<string, unknown>>): string {
+function threadRow(
+  ordinal: number,
+  message: Readonly<Record<string, unknown>>,
+  threadId = THREAD,
+): string {
   return `INSERT INTO projection_thread_messages
     (thread_id, message_id, turn_id, author, status, item_type, created_at, ordinal, message_json,
      last_event_sequence)
-    VALUES ('${THREAD}', '${String(message.id)}', 'turn-1', '${String(message.author)}', 'completed',
+    VALUES ('${threadId}', '${String(message.id)}', 'turn-1', '${String(message.author)}', 'completed',
      NULL, '${String(message.createdAt)}', ${ordinal}, ${json(message)}, 1)`;
 }
 
@@ -428,6 +432,18 @@ describe("OpenBotSource last session", () => {
       (thread_id, agent_id, title, active_turn_id, created_at, updated_at, last_event_sequence)
      VALUES ('${id}', '${agentId}', '${id}', NULL, '${updatedAt}', '${updatedAt}', 1)`;
 
+  const turn = (id: string) =>
+    threadRow(
+      0,
+      {
+        id,
+        author: "user",
+        text: "hi",
+        createdAt: "2026-11-01T10:00:00.000Z",
+      },
+      id,
+    );
+
   it("finds the newest agent thread in a directory and ignores channels", async () => {
     database(`${THREADS}${CHANNELS}`, [
       agent("a1", "/work/app"),
@@ -439,6 +455,8 @@ describe("OpenBotSource last session", () => {
       thread("sibling", "a3", "2026-11-01T11:00:00.000Z"),
       thread("homeless", "a4", "2026-11-01T12:00:00.000Z"),
       thread("orphan", "missing", "2026-11-01T13:00:00.000Z"),
+      thread("empty", "a1", "2026-11-01T14:00:00.000Z"),
+      ...["root", "nested", "sibling", "homeless", "orphan"].map(turn),
       `INSERT INTO projection_channels VALUES ('${CHANNEL}', ${json({ name: "Release" })})`,
       channelRow(1, {
         id: "c-1",
@@ -468,6 +486,7 @@ describe("OpenBotSource last session", () => {
       thread("a-current", "a1", "2026-11-01T10:00:00.000Z"),
       thread("b-previous", "a2", "2026-11-01T10:00:00.000Z"),
       thread("c-sibling", "a3", "2026-11-01T11:00:00.000Z"),
+      ...["a-current", "b-previous", "c-sibling"].map(turn),
     ]);
     const source = new OpenBotSource(dbPath);
 
