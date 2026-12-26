@@ -440,6 +440,7 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
 class RenderBuffer {
   readonly #parts: string[] = [];
   #remaining: number;
+  returned = 0;
   /** The last model a header named, so only a switch repeats it. */
   #model = "";
 
@@ -526,6 +527,7 @@ class RenderBuffer {
         : "";
     const header = `[${isoStamp(message.timestamp, message.date)}${inferred}] ${message.role}${authorLabel(message)}${this.modelSwitch(message)}${message.note ?? ""}\n`;
     if (!this.append(`${prefix}${header}`)) return { ...position };
+    this.returned += 1;
     if (message.blocks.length === 0) return undefined;
     if (position.block >= message.blocks.length) {
       throw new RangeError(`position.block must be below ${message.blocks.length}`);
@@ -562,6 +564,7 @@ interface RenderableWindow {
 
 interface RenderedMessageWindow {
   readonly text: string;
+  readonly returned: number;
   readonly nextPosition?: ReadPosition;
   readonly outputTruncated: boolean;
 }
@@ -701,6 +704,7 @@ function renderMessageWindow(
     if (nextPosition) {
       return {
         text: buffer.text(),
+        returned: buffer.returned,
         nextPosition: nativePosition(nextPosition, kept),
         outputTruncated: true,
       };
@@ -710,6 +714,7 @@ function renderMessageWindow(
   const nextMessage = window.nextMessage;
   return {
     text: buffer.text(),
+    returned: buffer.returned,
     ...(nextMessage !== undefined
       ? { nextPosition: { message: nextMessage, block: 0, character: 0 } }
       : {}),
@@ -838,6 +843,7 @@ function messageWindow(
   validateWindowPosition(window, position);
   if (messages.length === 0) {
     return {
+      returned: 0,
       text: filtered
         ? `No messages match the time bounds or filters at or after offset ${position.message}. Session has ${total} messages.`
         : `No messages in range ${position.message}:${position.message + limit}. Session has ${total} messages.`,
@@ -999,7 +1005,6 @@ function renderPage(
 /** A tail page and the messages it kept. */
 interface TailPage extends RenderedMessageWindow {
   readonly position: ReadPosition;
-  readonly returned: number;
   readonly inferredExcluded: number;
   readonly dropped?: { readonly offset: number; readonly limit: number };
 }
@@ -1032,7 +1037,7 @@ function tailFrom(window: RenderableWindow, start: number, input: Readonly<TailI
   const page = renderPage(kept, position, { ...input, header });
   const offset = window.indices[0];
   const dropped = start && offset !== undefined ? { dropped: { offset, limit: start } } : {};
-  return { ...page, position, returned: kept.messages.length, inferredExcluded, ...dropped };
+  return { ...page, position, inferredExcluded, ...dropped };
 }
 
 /** What fits a tail: the page input and the inferred skips before each message. */
@@ -1055,7 +1060,7 @@ function headPage(
 ): TailPage {
   const page = renderPage(window, position, input);
   const { inferredExcluded } = input.header.window;
-  return { ...page, position: { ...position }, returned: window.messages.length, inferredExcluded };
+  return { ...page, position: { ...position }, inferredExcluded };
 }
 
 /**

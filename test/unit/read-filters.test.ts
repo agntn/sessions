@@ -113,6 +113,22 @@ describe("session read filters", () => {
     expect(byName.content[0]?.text).not.toContain("call-read");
   });
 
+  it("counts a partial message once and leaves unseen matches for the next page", async () => {
+    const params = { ...fixture(), roles: ["user"] as const, blockTypes: ["text"] as const };
+    const first = await readSession({ ...params, maxChars: 1000 });
+    expect(first.content[0]?.text).toContain("context context");
+    expect(first.content[0]?.text).not.toContain("injected reminder");
+    expect(first.details).toMatchObject({
+      returnedMessages: 1,
+      matchedMessages: 2,
+      nextPosition: { message: 0, block: 0 },
+    });
+
+    const rest = await readSession({ ...params, position: first.details.nextPosition });
+    expect(rest.content[0]?.text).toContain("injected reminder");
+    expect(rest.details.returnedMessages).toBe(2);
+  });
+
   it("continues a cut block under its native index", async () => {
     const params = { ...fixture(), errorsOnly: true, maxChars: 1000 };
     const first = await readSession(params);
