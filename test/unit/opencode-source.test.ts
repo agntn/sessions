@@ -826,6 +826,77 @@ describe("OpenCodeSource", () => {
     expect(messages).toEqual([]);
   });
 
+  it("leaves prompts outside the requested directory unread, even on an empty page", async () => {
+    database([text({ sid: "old", rid: 1, tc: 1 }, "legacy")], [["old", "/work/old"]]);
+    v2Database();
+    const db = new DatabaseSync(dbPath);
+    try {
+      // The generated column throws only if SQLite reads the prompt in /elsewhere.
+      db.exec(`
+        CREATE INDEX parts_by_session ON part(session_id);
+        CREATE INDEX messages_by_session ON session_message(session_id, seq);
+        CREATE INDEX replies_by_session ON session_part(session_id, message_id, ordinal);
+        ALTER TABLE session_message RENAME COLUMN data TO payload;
+        UPDATE session_message SET payload = 'not JSON' WHERE session_id = 'new';
+        ALTER TABLE session_message ADD COLUMN data TEXT AS (json(payload));
+      `);
+    } finally {
+      db.close();
+    }
+
+    const source = new OpenCodeSource(dbPath);
+    await expect(source.summaryWindow(0, 1, { cwd: "/missing" })).resolves.toEqual({
+      total: 0,
+      sessions: [],
+    });
+    await expect(source.summaryWindow(0, 1, { cwd: "/work" })).resolves.toMatchObject({
+      total: 2,
+      sessions: [{ id: "shared", snippetText: "question" }],
+    });
+    await expect(source.summaryWindow(2, 1, { cwd: "/work" })).resolves.toEqual({
+      total: 2,
+      sessions: [],
+    });
+    await expect(source.summaryWindow(0, 1, { cwd: "/elsewhere" })).rejects.toThrow(
+      "malformed JSON",
+    );
+  });
+
+  it("checks activity only in the requested directory", async () => {
+    database(
+      [
+        text({ sid: "kept", rid: 1, tc: 100 }, "first"),
+        text({ sid: "kept", rid: 2, tc: 200 }, "last"),
+        text({ sid: "other", rid: 3, tc: 300 }, "elsewhere"),
+      ],
+      [
+        ["kept", "/work/sub"],
+        ["other", "/elsewhere"],
+      ],
+    );
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE INDEX parts_by_session ON part(session_id);
+        ALTER TABLE part RENAME COLUMN time_created TO clock;
+        UPDATE part SET clock = 'not JSON' WHERE session_id = 'other';
+        ALTER TABLE part ADD COLUMN time_created INTEGER AS (json(clock));
+      `);
+    } finally {
+      db.close();
+    }
+
+    const source = new OpenCodeSource(dbPath);
+    await expect(source.summaryWindow(0, 1, { cwd: "/work", since: 200 })).resolves.toMatchObject({
+      total: 1,
+      sessions: [{ id: "kept", snippetText: "first", messageCount: 2 }],
+    });
+    await expect(source.summaryWindow(0, 1, { cwd: "/work", since: 201 })).resolves.toEqual({
+      total: 0,
+      sessions: [],
+    });
+  });
+
   it("returns a bounded session summary page from SQL", async () => {
     const tool = JSON.stringify({ type: "tool", callID: "c", tool: "read", state: {} });
     database(

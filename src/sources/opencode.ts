@@ -25,18 +25,37 @@ const SNIPPET_FILTER_SQL = INJECTED_PREFIXES.map(
 ).join("\n");
 const SNIPPET_FILTER_ARGS = INJECTED_PREFIXES.map((prefix) => `${prefix}*`);
 
-/** The prompt and the listing must agree on what counts. */
-const PARSED_PARTS = `
-  SELECT p.session_id AS sid, p.time_created AS timestamp, p.role,
+const PART_VALUES = `
     CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END AS partType,
     CASE
       WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'true' THEN 'true'
       WHEN json_valid(p.data) AND json_type(p.data, '$.text') = 'false' THEN 'false'
       WHEN json_valid(p.data) AND json_type(p.data, '$.text') IN ('text', 'integer', 'real')
         THEN CAST(json_extract(p.data, '$.text') AS TEXT)
-    END AS textValue
+    END AS textValue`;
+
+/** The prompt and the listing must agree on what counts. */
+const PARSED_PARTS = `
+  SELECT p.session_id AS sid, p.time_created AS timestamp, p.role, ${PART_VALUES}
   FROM parts p
   WHERE p.time_created BETWEEN -8640000000000000 AND 8640000000000000`;
+
+// A bound id reaches the indexes on both sides of the parts view. A correlated id doesn't.
+const SNIPPET_SQL = `
+  SELECT substr(candidate.textValue, 1, 2048) AS snippetText
+  FROM (
+    SELECT p.time_created AS timestamp, p.seq, p.ordinal, p.role, ${PART_VALUES}
+    FROM parts p
+    WHERE p.session_id = ?
+  ) AS candidate
+  WHERE candidate.role IN ('user', 'assistant')
+    AND candidate.partType = 'text'
+    AND COALESCE(candidate.textValue, '') <> ''
+    ${SNIPPET_FILTER_SQL}
+  ORDER BY
+    CASE candidate.role WHEN 'user' THEN 0 ELSE 1 END,
+    candidate.timestamp, candidate.seq, candidate.ordinal
+  LIMIT 1`;
 
 const READABLE_PART = `
   role IN ('user', 'assistant') AND (
@@ -211,7 +230,6 @@ interface SummaryRow {
   readonly createdAt: unknown;
   readonly updatedAt: unknown;
   readonly messageCount: unknown;
-  readonly snippetText: unknown;
   readonly cwd: unknown;
   readonly total: unknown;
 }
@@ -367,19 +385,21 @@ function partPage(
 
 /**
  * Narrows a bounded listing to sessions with a part created at or after `since`. The raw part
- * clock bounds the summary clock, which keeps only a subset of those parts, and one sequential
- * pass over it leaves every part body unparsed.
- * @param since - Inclusive lower bound on last activity, or no narrowing when omitted.
- * @returns {{ sql: string, args: number[] }} The predicate joined to the part scan and its argument.
+ * clock bounds the summary clock, which keeps only a subset of those parts. Check the directory
+ * inside the time filter: two separate filters let SQLite read clocks from the whole archive.
+ * @param db - Open OpenCode database.
+ * @param range - Directory and activity bounds for the listing.
+ * @returns {{ sql: string, args: Array<string | number> }} Candidate sessions for the part scan.
  */
-function reachedSessions(since: number | undefined): {
-  readonly sql: string;
-  readonly args: number[];
-} {
-  if (since === undefined) return { sql: "", args: [] };
+function reachedSessions(
+  db: Readonly<DatabaseSync>,
+  range?: SessionListFilter,
+): { readonly sql: string; readonly args: Array<string | number> } {
+  const placed = directorySessions(db, range?.cwd);
+  if (range?.since === undefined) return placed;
   return {
-    sql: "AND p.session_id IN (SELECT session_id FROM parts WHERE time_created >= ?)",
-    args: [since],
+    sql: `AND p.session_id IN (SELECT session_id FROM parts p WHERE time_created >= ? ${placed.sql})`,
+    args: [range.since, ...placed.args],
   };
 }
 
@@ -554,15 +574,16 @@ export class OpenCodeSource implements Source {
     limit: number,
     range?: SessionListFilter,
   ): Promise<SourceSummaryWindow> {
-    const reached = reachedSessions(range?.since);
     const db = await openDatabase(this.dbPath);
     try {
       projectArchive(db);
-      const placed = directorySessions(db, range?.cwd);
+      // A new reply between the page and its snippets belongs to the next listing.
+      db.exec("BEGIN");
+      const candidates = reachedSessions(db, range);
       const rows = db
         .prepare(
           `
-          WITH parsed AS (${PARSED_PARTS} ${reached.sql} ${placed.sql}),
+          WITH parsed AS (${PARSED_PARTS} ${candidates.sql}),
           summaries AS (
             SELECT
               sid,
@@ -586,33 +607,6 @@ export class OpenCodeSource implements Source {
             paged.createdAt,
             paged.updatedAt,
             paged.messageCount,
-            (
-              SELECT substr(candidate.textValue, 1, 2048)
-              FROM (
-                SELECT
-                  p2.time_created AS timestamp,
-                  p2.seq, p2.ordinal, p2.role,
-                  json_extract(p2.data, '$.type') AS partType,
-                  CASE
-                    WHEN json_type(p2.data, '$.text') = 'true' THEN 'true'
-                    WHEN json_type(p2.data, '$.text') = 'false' THEN 'false'
-                    WHEN json_type(p2.data, '$.text') IN ('text', 'integer', 'real')
-                      THEN CAST(json_extract(p2.data, '$.text') AS TEXT)
-                  END AS textValue
-                FROM parts p2
-                WHERE p2.session_id = paged.sid
-                  AND json_valid(p2.data)
-              ) AS candidate
-              WHERE candidate.role IN ('user', 'assistant')
-                AND candidate.partType = 'text'
-                AND COALESCE(candidate.textValue, '') <> ''
-                ${SNIPPET_FILTER_SQL}
-              ORDER BY
-                CASE candidate.role WHEN 'user' THEN 0 ELSE 1 END,
-                candidate.timestamp,
-                candidate.seq, candidate.ordinal
-              LIMIT 1
-            ) AS snippetText,
             (SELECT directory FROM directories WHERE id = paged.sid) AS cwd,
             totals.total
           FROM totals
@@ -621,17 +615,19 @@ export class OpenCodeSource implements Source {
         `,
         )
         .all(
-          ...reached.args,
-          ...placed.args,
+          ...candidates.args,
           range?.since ?? -8640000000000000,
           range?.until ?? 8640000000000000,
           limit,
           offset,
-          ...SNIPPET_FILTER_ARGS,
         ) as unknown as SummaryRow[];
-      const total = Number(rows[0]?.total ?? 0);
+      // The left join keeps the count even when the offset is past the last session.
+      const total = Number(rows[0].total);
+      if (rows[0].sid === null) return { total, sessions: [] };
+      const snippet = db.prepare(SNIPPET_SQL);
       const sessions = rows.flatMap((row) => {
         if (typeof row.sid !== "string") return [];
+        const text = snippet.get(row.sid, ...SNIPPET_FILTER_ARGS)?.snippetText;
         return [
           {
             id: row.sid,
@@ -639,7 +635,7 @@ export class OpenCodeSource implements Source {
             createdAt: Number(row.createdAt),
             updatedAt: Number(row.updatedAt),
             messageCount: Number(row.messageCount),
-            snippetText: typeof row.snippetText === "string" ? row.snippetText : undefined,
+            snippetText: typeof text === "string" ? text : undefined,
             ...(typeof row.cwd === "string" && row.cwd ? { cwd: row.cwd } : {}),
           },
         ];
