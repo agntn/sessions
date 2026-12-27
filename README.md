@@ -184,12 +184,14 @@ Your model can catch up on yesterday's conversations with other models. It gets 
 ### CLI
 
 ```bash
-sessions list --source pi --last-hours 24 --limit 5
+sessions list --source pi --last-hours 24 --limit 500
 sessions read pi SESSION_ID --max-chars 4000
 sessions list --sources '["pi","codex"]' --json
 ```
 
 Your terminal prints exactly what the model gets from the tool. Agent says a session doesn't exist? Check it yourself with the same call. Prefer structured details? Pass `--json`.
+
+Collecting sessions, not pages? `sessions list` and `sessions_list` default to 20 summaries. Ask for up to 500 to cut down on repeat scans. Each page still reads the source.
 
 ### Long sessions
 

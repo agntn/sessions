@@ -94,8 +94,8 @@ describe("OMP extension", () => {
   });
 
   it("refuses a list limit over the bound before reading anything", async () => {
-    await expect(run("sessions_list", { source: "codex", limit: 101 })).rejects.toThrow(
-      "Invalid arguments at /limit: must be <= 100",
+    await expect(run("sessions_list", { source: "codex", limit: 501 })).rejects.toThrow(
+      "Invalid arguments at /limit: must be <= 500",
     );
     await expect(
       run("sessions_list", { sources: Array.from({ length: 15 }, (_, index) => `s${index}`) }),
