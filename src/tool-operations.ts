@@ -766,7 +766,7 @@ interface SessionPage {
 function sessionWindowText(listed: string, notice: string, page: SessionPage): string {
   const { count, offset, source, total } = page;
   if (count === 0) return `No sessions at offset ${offset} for ${source}. It has ${total}.`;
-  return `${listed}${notice ? `\n\n${notice}` : ""}`;
+  return notice ? `${notice}\n\n${listed}` : listed;
 }
 
 /** How far a read got and why it stopped. */

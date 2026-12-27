@@ -191,7 +191,7 @@ sessions list --sources '["pi","codex"]' --json
 
 Your terminal prints exactly what the model gets from the tool. Agent says a session doesn't exist? Check it yourself with the same call. Prefer structured details? Pass `--json`.
 
-Collecting sessions, not pages? `sessions list` and `sessions_list` default to 20 summaries. Ask for up to 500 to cut down on repeat scans. Each page still reads the source.
+Collecting sessions, not pages? `sessions list` and `sessions_list` default to 20 summaries. Ask for up to 500 to cut down on repeat scans. Each page still reads the source. Look above the first row for the next `offset`, even if the client clips the tail.
 
 ### Long sessions
 
