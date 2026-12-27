@@ -100,7 +100,9 @@ describe("session listing across harnesses", () => {
     const first = await listSessions({ sources: ["pi", "codex", "pi"], lastHours: 24, limit: 1 });
     expect(first.details.total).toBe(4);
     expect(first.details.sessions[0]?.id).toBe("future");
-    expect(first.content[0]?.text).toContain("offset=1");
+    expect(first.content[0]?.text).toMatch(
+      /since=2026-09-19T12:00:00\.000Z.*offset=1.*codex\tfuture/s,
+    );
     const next = await listSessions({
       sources: ["codex", "pi"],
       since: first.details.since,
