@@ -64,6 +64,17 @@ afterEach(() => {
 });
 
 describe("session listing across harnesses", () => {
+  it("returns more than 100 summaries without losing the next page", async () => {
+    const ids = Array.from({ length: 102 }, (_, index) => `row-${String(index).padStart(3, "0")}`);
+    for (const id of ids) transcript("pi", id, ["2026-09-20T11:30:00Z"]);
+
+    const params = { source: "pi", lastHours: 1, limit: 101 };
+    const first = await listSessions(params);
+    const rest = await listSessions({ ...params, offset: 101, limit: 500 });
+    expect(first.details.sessions.map((session) => session.id)).toEqual(ids.slice(0, 101));
+    expect(rest.details.sessions.map((session) => session.id)).toEqual(ids.slice(101));
+  });
+
   it("discovers available harnesses and filters last activity rather than creation", async () => {
     const result = await listSessions({ lastHours: 24 });
     expect(result.details.sources).toEqual(["codex", "pi"]);
@@ -145,7 +156,7 @@ describe("session listing across harnesses", () => {
     { since: "2026-01-01" },
     { since: "2026-09-20T12:00:00Z", until: "2026-09-19T12:00:00Z" },
     { offset: -1 },
-    { limit: 101 },
+    { limit: 501 },
   ])("rejects invalid selection or time bounds: %j", async (params) => {
     await expect(listSessions(params)).rejects.toThrow();
   });

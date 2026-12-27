@@ -1,7 +1,7 @@
 /** Bounds the tool schemas and the executors share, in a module that imports nothing. */
 
 export const DEFAULT_SESSION_LIMIT = 20;
-export const MAX_SESSION_LIMIT = 100;
+export const MAX_SESSION_LIMIT = 500;
 export const DEFAULT_MESSAGE_LIMIT = 100;
 export const MAX_MESSAGE_LIMIT = 500;
 export const DEFAULT_OUTPUT_CHARS = 20_000;
