@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { defineTool } from "@agntn/tools";
-import { registerOmpTools, type OmpRenderers } from "@agntn/tools/omp";
+import { registerOmpPromptSection, registerOmpTools, type OmpRenderers } from "@agntn/tools/omp";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type * as SessionsTools from "../../src/tools.ts";
+import { lastSessionSection } from "../shared/last-session.ts";
 
 const sourceModulePath = fileURLToPath(new URL("../../src/tools.ts", import.meta.url));
 
@@ -190,4 +191,5 @@ export default async function sessionsExtension(pi: ExtensionAPI): Promise<void>
     skills,
   ];
   registerOmpTools(pi, tools, { renderers });
+  registerOmpPromptSection(pi, "last_session", { build: lastSessionSection(), subagents: false });
 }

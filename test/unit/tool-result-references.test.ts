@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { validateInput } from "@agntn/tools";
 import piExtension from "../../extensions/pi/sessions.ts";
@@ -193,6 +193,7 @@ it("returns the same references through MCP text and both registered extensions"
   const pi = host.tool("sessions_read") as unknown as CapturedTool;
   const tools = new Map<string, CapturedTool>();
   await ompExtension({
+    on: vi.fn(),
     registerTool(tool: CapturedTool) {
       tools.set(tool.name, tool);
     },

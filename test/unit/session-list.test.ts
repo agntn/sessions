@@ -484,6 +484,7 @@ describe("session listing across harnesses", () => {
       context = host.context;
     } else {
       await ompExtension({
+        on: vi.fn(),
         typebox: { Type: { Unsafe: (schema: unknown) => schema } },
         pi: { Text: class {} },
         setLabel() {},
@@ -517,6 +518,7 @@ describe("session listing across harnesses", () => {
       ) => Promise<unknown>
     >();
     await ompExtension({
+      on: vi.fn(),
       typebox: { Type: { Unsafe: (schema: unknown) => schema } },
       pi: { Text: class {} },
       setLabel() {},
