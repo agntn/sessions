@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { directoryPrefix, inDirectory } from "../core/cwd.ts";
 import { latestRow, openDatabase } from "../core/db.ts";
@@ -337,6 +337,16 @@ function agentsOf(db: Readonly<DatabaseSync>, present: boolean): Agents {
   return agents;
 }
 
+function appData(): string {
+  if (process.platform === "darwin") return join(home(), "Library", "Application Support");
+  if (process.platform === "win32") {
+    const roaming = process.env.APPDATA;
+    return roaming && isAbsolute(roaming) ? roaming : join(home(), "AppData", "Roaming");
+  }
+  const config = process.env.XDG_CONFIG_HOME;
+  return config && isAbsolute(config) ? config : join(home(), ".config");
+}
+
 /**
  * OpenBot agent threads and team channels, one session each. Tool calls stay with the provider:
  * `providerSessionId` is the Codex or Claude Code session id, and for Pi its session file.
@@ -346,7 +356,7 @@ export class OpenBotSource implements Source {
   private dbPath: string;
 
   constructor(dbPath?: string) {
-    this.dbPath = dbPath ?? join(home(), ".config/OpenBot/openbot.db");
+    this.dbPath = dbPath ?? join(appData(), "OpenBot", "openbot.db");
   }
 
   available(): boolean {

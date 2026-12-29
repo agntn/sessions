@@ -62,6 +62,8 @@ async function firstRun(cwd: string): Promise<Readonly<Record<string, string>> |
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "sessions-prompt-"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("APPDATA", home);
+  vi.stubEnv("XDG_CONFIG_HOME", home);
   vi.stubEnv("CLAUDE_CONFIG_DIR", "");
   vi.stubEnv("CODEX_HOME", "");
   vi.stubEnv("GROK_HOME", "");
