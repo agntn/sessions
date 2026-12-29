@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import type * as LastSession from "../../src/last-session.ts";
 
 interface SessionContext {
   readonly cwd: string;
@@ -15,11 +16,10 @@ interface SessionContext {
 async function lookup(cwd: string, exclude: string): Promise<string | undefined> {
   try {
     // The tarball has no src/, and a checkout can have yesterday's dist/.
-    const { lastSession, lastSessionPrompt } = existsSync(
-      new URL("../../src/last-session.ts", import.meta.url),
-    )
-      ? await import("../../src/last-session.ts")
-      : await import("@agntn/sessions");
+    const entry = existsSync(new URL("../../src/last-session.ts", import.meta.url))
+      ? import("../../src/last-session.ts")
+      : import("@agntn/sessions");
+    const { lastSession, lastSessionPrompt } = await (entry as Promise<typeof LastSession>);
     const session = await lastSession(cwd, { exclude });
     return session && lastSessionPrompt(session, cwd);
   } catch {
