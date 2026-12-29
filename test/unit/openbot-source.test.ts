@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Message, SourceReadOptions } from "../../src/core/types.ts";
 import { OpenBotSource } from "../../src/sources/openbot.ts";
+import { listSourceSessions } from "../../src/tool-reader.ts";
 
 const THREADS = `
 CREATE TABLE projection_threads (
@@ -45,6 +46,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -100,6 +103,39 @@ async function collect(
   }
   return messages;
 }
+
+describe("OpenBot database discovery", () => {
+  it.each([
+    ["linux", "custom", "custom"],
+    ["linux", undefined, ".config"],
+    ["linux", "relative", ".config"],
+    ["darwin", "custom", "Library/Application Support"],
+    ["win32", "custom", "roaming"],
+    ["win32", undefined, "AppData/Roaming"],
+  ] as const)("lists sessions on %s with %s config in %s", async (platform, override, root) => {
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("APPDATA", override ? join(directory, "roaming") : undefined);
+    vi.stubEnv("XDG_CONFIG_HOME", override === "custom" ? join(directory, override) : override);
+    vi.stubGlobal("process", { ...process, platform });
+    const source = new OpenBotSource();
+    const explicit = new OpenBotSource(join(directory, "missing.db"));
+    vi.unstubAllGlobals();
+    expect(source.available()).toBe(false);
+
+    const folder = join(directory, root, "OpenBot");
+    mkdirSync(folder, { recursive: true });
+    dbPath = join(folder, "openbot.db");
+    database(THREADS, [
+      ...AGENTS,
+      threadRow(0, { id: "q", author: "user", text: "hello", createdAt: "2026-11-01T10:00:00Z" }),
+    ]);
+
+    expect(explicit.available()).toBe(false);
+    expect(source.available()).toBe(true);
+    const page = await listSourceSessions(source, { offset: 0, limit: 10 });
+    expect(page.sessions.map(({ id }) => id)).toEqual([THREAD]);
+  });
+});
 
 describe("OpenBotSource agent threads", () => {
   it("reads what the thread shows and names the provider session behind each turn", async () => {
@@ -507,20 +543,5 @@ describe("OpenBotSource last session", () => {
     );
 
     expect(await new OpenBotSource(dbPath).lastSession("/work/app")).toBeUndefined();
-  });
-});
-
-describe("OpenBotSource location", () => {
-  it("finds the app database under the home directory", () => {
-    const previous = process.env.HOME;
-    process.env.HOME = directory;
-    try {
-      expect(new OpenBotSource().available()).toBe(false);
-      mkdirSync(join(directory, ".config", "OpenBot"), { recursive: true });
-      writeFileSync(join(directory, ".config", "OpenBot", "openbot.db"), "");
-      expect(new OpenBotSource().available()).toBe(true);
-    } finally {
-      process.env.HOME = previous;
-    }
   });
 });

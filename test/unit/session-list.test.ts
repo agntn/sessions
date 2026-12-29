@@ -44,6 +44,8 @@ function transcript(source: "pi" | "codex", id: string, times: readonly string[]
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "sessions-window-"));
   vi.stubEnv("HOME", directory);
+  vi.stubEnv("APPDATA", directory);
+  vi.stubEnv("XDG_CONFIG_HOME", directory);
   vi.stubEnv("CLAUDE_CONFIG_DIR", "");
   vi.stubEnv("CODEX_HOME", "");
   vi.stubEnv("GROK_HOME", directory);
