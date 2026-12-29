@@ -6,6 +6,7 @@ import type { ExtensionAPI, Theme, ToolDefinition } from "@oh-my-pi/pi-coding-ag
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import sessionsExtension from "../../extensions/omp/sessions";
 import { sessionsTools } from "../../src/tools.ts";
+import * as history from "../../src/last-session.ts";
 
 const sessionsMock = vi.hoisted(() => ({
   allSources: vi.fn(),
@@ -33,7 +34,21 @@ const context = { hasUI: false, ui: undefined };
 async function registerExtension() {
   const tools = new Map<string, ToolDefinition>();
   let label: string | undefined;
+  const on = vi.fn<
+    (
+      event: string,
+      handler: (
+        event: { readonly systemPrompt: readonly string[] },
+        ctx: {
+          readonly agent: { readonly kind: string };
+          readonly cwd: string;
+          readonly sessionManager: { readonly getSessionId: () => string };
+        },
+      ) => Promise<{ systemPrompt: string[] } | undefined>,
+    ) => void
+  >();
   const api = {
+    on,
     typebox: { Type: { Unsafe: (schema: unknown) => schema } },
     pi: {},
     setLabel(value: string) {
@@ -46,7 +61,7 @@ async function registerExtension() {
 
   // SAFETY: the test host implements every capability the extension uses during registration.
   await sessionsExtension(api as unknown as ExtensionAPI);
-  return { label, tools };
+  return { label, tools, on };
 }
 
 /**
@@ -213,6 +228,47 @@ describe("OMP extension", () => {
       "dim(… 2 more lines)",
     ]);
     expect(draw(true)).toHaveLength(7);
+  });
+
+  it("keeps the previous session hint for the main agent and refreshes it on switch", async () => {
+    const { on } = await registerExtension();
+    const before = on.mock.calls.find(([event]) => event === "before_agent_start")?.[1];
+    if (!before) throw new Error("Missing before_agent_start handler");
+    const lookup = vi.spyOn(history, "lastSession");
+    lookup.mockResolvedValue({
+      source: "pi",
+      sessionId: "previous",
+      cwd: "/project",
+      updatedAt: Date.UTC(2026, 11, 1),
+    });
+    try {
+      const start = (kind: string, id: string) =>
+        before(
+          { systemPrompt: ["base"] },
+          {
+            agent: { kind },
+            cwd: "/project",
+            sessionManager: { getSessionId: () => id },
+          },
+        );
+      expect(await start("sub", "child")).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+      const first = await start("main", "current");
+      expect(first?.systemPrompt).toEqual([
+        "base",
+        expect.stringContaining(
+          '<last_session>\nLast active: 2026-12-01T00:00:00.000Z\nRead its latest turns: sessions_read({ source: "pi", sessionId: "previous"',
+        ),
+      ]);
+      expect(lookup).toHaveBeenCalledWith("/project", { exclude: "current" });
+      lookup.mockResolvedValue(undefined);
+      expect(await start("main", "current")).toEqual(first);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(await start("main", "next")).toBeUndefined();
+      expect(lookup).toHaveBeenLastCalledWith("/project", { exclude: "next" });
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it("draws a pending read without the host Text", async () => {

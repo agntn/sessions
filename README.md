@@ -158,6 +158,8 @@ omp install @agntn/sessions
 
 Both load the [same tool definitions](./src/tools.ts) as MCP and the CLI.
 
+Picking up where you left off? Pi and OMP add `last_session` to the prompt when they find a previous conversation here or in a subdirectory. It gives the agent a `sessions_read` call, not the transcript. OMP subagents skip it.
+
 ### AI SDK
 
 One import gives your `generateText` loop all the session tools. No wrappers.
