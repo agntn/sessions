@@ -34,7 +34,8 @@
     "dist",
     "extensions/omp",
     "extensions/pi",
-    "extensions/shared"
+    "extensions/shared",
+    "skills"
   ],
   "type": "module",
   "sideEffects": false,
@@ -128,6 +129,9 @@
   "pi": {
     "extensions": [
       "./extensions/pi/*.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   }
 }
