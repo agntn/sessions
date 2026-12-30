@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -150,6 +151,24 @@ async function rawToolsList(
 describe.skipIf(!existsSync(join(root, "dist/cli.mjs")))("built bin", () => {
   const source = pathToFileURL(join(root, "src/")).href;
   const bin = join(root, "dist/cli.mjs");
+
+  it("lets Pi discover the session skills in the npm layout", async () => {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      readonly files: readonly string[];
+    };
+    const copy = copyOf(tmpdir(), [...manifest.files, "package.json"]);
+    const manager = new DefaultPackageManager({
+      cwd: copy,
+      agentDir: join(copy, ".pi"),
+      settingsManager: SettingsManager.inMemory(),
+    });
+    const { skills } = await manager.resolveExtensionSources([copy]);
+    const enabled = skills.filter((skill) => skill.enabled).map((skill) => skill.path);
+    const names = ["sessions-find", "sessions-read", "sessions-claude-skills", "sessions-library"];
+    for (const name of names) {
+      expect(enabled).toContain(join(copy, "skills", name, "SKILL.md"));
+    }
+  });
 
   it("serves mcp from src/ inside the checkout", async () => {
     const loaded = await mcpLoads(bin);
