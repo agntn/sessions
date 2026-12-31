@@ -98,7 +98,7 @@ describe("session read filters", () => {
     const text = result.content[0]?.text ?? "";
 
     expect(text).toContain(
-      "[2026-03-01T10:01:00.000Z] assistant blocks=1\n[2026-03-01T10:02:00.000Z] user blocks=0",
+      "[2026-03-01T10:01:00.000Z] assistant message=1 blocks=1\n[2026-03-01T10:02:00.000Z] user message=2 blocks=0",
     );
     expect(text).not.toContain(NOTES.repeat(2));
     expect(text).not.toContain("ok ok");
@@ -111,6 +111,24 @@ describe("session read filters", () => {
     });
     expect(byName.content[0]?.text).toContain("[tool_result call-bash isError=true] exit 1");
     expect(byName.content[0]?.text).not.toContain("call-read");
+  });
+
+  it("opens a failed command at the message offset printed in a filtered tail", async () => {
+    const params = fixture();
+    const counts = await readSession({
+      ...params,
+      errorsOnly: true,
+      countOnly: true,
+      fromEnd: true,
+      limit: 1,
+    });
+    const text = counts.content[0]?.text ?? "";
+    const offset = /message=(\d+) blocks=1\b/u.exec(text)?.[1];
+    expect(offset).toBe("2");
+    expect(text).not.toContain("exit 1");
+
+    const result = await readSession({ ...params, offset: Number(offset), limit: 1 });
+    expect(result.content[0]?.text).toContain("[tool_result call-bash isError=true] exit 1");
   });
 
   it("counts a partial message once and leaves unseen matches for the next page", async () => {

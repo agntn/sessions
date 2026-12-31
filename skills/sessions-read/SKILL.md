@@ -23,7 +23,7 @@ With `sessions_read`, set `fromEnd: true`, `limit: 8` and `maxChars: 4000`. The 
 sessions read "$source" "$id" --errors-only --count-only
 ```
 
-This lists message headers and matching block indices without the bodies. The numbers after `blocks=` aren't message offsets. Drop `--count-only` to see the error and its tool call ID.
+`blocks=0` is the first block, but of which message? For `message=12 blocks=0`, replace `--count-only` with `--offset 12 --limit 1` to read the error and its tool call ID. With `sessions_read`, omit `countOnly` and pass `offset: 12` and `limit: 1`.
 
 Suspect `Bash`? Replace both filters with `--tool-names '["Bash"]'` to see calls and results together. Match them by ID. The call needn't be next door.
 
