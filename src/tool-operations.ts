@@ -1509,14 +1509,15 @@ function indexList(indices: readonly number[]): string {
 }
 
 /**
- * Headers with matching block indices instead of content.
+ * Count rows keep the original message and block indices.
  * @param window - Matching messages.
  * @returns {RenderableWindow} Headers with block lists, no bodies.
  */
 function countWindow(window: RenderableWindow): RenderableWindow {
   const messages = window.messages.map((message, index) => {
     const kept = window.blockIndices?.[index] ?? message.blocks.map((_, block) => block);
-    return { ...message, blocks: [], note: ` blocks=${indexList(kept)}` };
+    const note = ` message=${window.indices[index]} blocks=${indexList(kept)}`;
+    return { ...message, blocks: [], note };
   });
   return { ...window, messages, blockIndices: undefined };
 }

@@ -227,7 +227,7 @@ export const readTool = defineTool({
       countOnly: Type.Optional(
         Type.Boolean({
           description:
-            "List each matching message's header and the original indices of its matching blocks, without their content.",
+            "List headers without bodies. Each row gives the original message offset and matching block indices.",
         }),
       ),
       knownToolResults: Type.Optional(
